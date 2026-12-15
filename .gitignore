@@ -1,0 +1,15 @@
+/.work/
+/WeKnora/
+/Lattice-Windows/
+/Lattice-Windows-v*/
+/Lattice-Windows-x64.zip
+/Lattice/**/__pycache__/
+/Lattice/**/*.py[cod]
+node_modules/
+.venv/
+.env
+.env.*
+!.env.example
+*.sqlite3*
+*.sqlite
+*.db

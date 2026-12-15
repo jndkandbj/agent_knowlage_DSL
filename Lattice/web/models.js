@@ -1,0 +1,184 @@
+'use strict';
+const categories={
+ chat:{name:'对话',icon:'MessagesSquare',color:'green',use:'供 Agent 生成回答和调用工具。在「Agent 管理」中选择回答模型。',sample:'gpt-4.1-mini'},
+ embedding:{name:'向量',icon:'Database',color:'blue',use:'将文档分块和问题转为向量，用于 RAG 语义检索。保存后可手动启用。',sample:'text-embedding-3-small'},
+ rerank:{name:'重排序',icon:'ListFilter',color:'violet',use:'根据问题重新排列检索结果，让相关片段排在前面。保存后可手动启用。',sample:'jina-reranker-v2-base-multilingual'},
+ vllm:{name:'视觉',icon:'ScanText',color:'amber',use:'导入图片时选择视觉模型，识别文字后写入知识库。每次发送前都会确认。',sample:'gpt-4.1-mini'},
+ asr:{name:'语音识别',icon:'AudioLines',color:'rose',use:'导入音频时选择语音识别模型，将录音转写到知识库。每次发送前都会确认。',sample:'whisper-1'}
+};
+const vendors={
+ openai:{name:'OpenAI',url:'https://api.openai.com/v1'},
+ deepseek:{name:'DeepSeek',url:'https://api.deepseek.com/v1',sample:'deepseek-chat'},
+ qwen:{name:'通义千问 · 百炼',url:'https://dashscope.aliyuncs.com/compatible-mode/v1'},
+ anthropic:{name:'Anthropic',url:'https://api.anthropic.com/v1',provider:'anthropic'},
+ gemini:{name:'Google Gemini',url:'https://generativelanguage.googleapis.com/v1beta',provider:'gemini'},
+ ollama:{name:'Ollama 本机服务',url:'http://127.0.0.1:11434/v1'},
+ jina:{name:'Jina AI',url:'https://api.jina.ai/v1'},
+ cohere:{name:'Cohere',url:'https://api.cohere.com/v2',sample:'rerank-v3.5'},
+ custom:{name:'自定义服务',url:''}
+};
+const presets={chat:['openai','deepseek','qwen','anthropic','gemini','ollama','custom'],
+ embedding:['openai','qwen','jina','ollama','custom'],rerank:['jina','cohere','custom'],
+ vllm:['openai','qwen','ollama','custom'],asr:['openai','custom']};
+const protocols={chat:'OpenAI 兼容 · Chat Completions',embedding:'OpenAI 兼容 · Embeddings',
+ rerank:'Jina / Cohere 兼容 · Rerank',vllm:'OpenAI 兼容 · 视觉对话',asr:'OpenAI 兼容 · Audio Transcriptions'};
+let modelCategory='all',modelFilter='';
+function vendorFor(m){
+ if(!m.url&&m.type==='chat')return m.provider;
+ return presets[m.type].find(v=>vendors[v].url===m.url?.replace(/\/+$/,'')&&(vendors[v].provider||'openai')===m.provider)||'custom'
+}
+function modelVendor(m){
+ if(m.id==='local')return '内置';
+ const key=vendorFor(m);
+ if(key!=='custom')return vendors[key].name;
+ return m.provider==='openai'?(m.type==='rerank'?'兼容服务':'OpenAI 兼容'):vendors[m.provider]?.name||'自定义服务'
+}
+function activeModel(m){
+ return (m.type==='embedding'&&m.id===S.embedding.id)||(m.type==='rerank'&&m.id===S.reranker)
+}
+function renderModel(m){
+ const type=categories[m.type],local=m.id==='local',active=activeModel(m);
+ const used=S.agents.filter(a=>a.model_id===m.id).length;
+ const address=m.url||vendors[m.provider]?.url||'';
+ const details=local?'直接返回命中的知识库原文和来源，不调用生成模型。':address;
+ const action=m.type==='chat'?tag('Bot',used+' 个 Agent'):['embedding','rerank'].includes(m.type)
+  ?btn('toggle-model',active?'CircleStop':'Play',active?'停用':'启用',active?'tiny':'tiny primary',m.id)
+  :tag('FileInput',m.type==='asr'?'导入音频时选择':'导入图片时选择');
+ return `<article class="card modelCard ${active?'isActive':''}">
+ <div class="agentline"><span class="avatar ${type.color}">${ico(local?'HardDrive':type.icon,22)}</span>
+ <div class="grow"><h3 class="elide" title="${esc(m.name)}">${esc(m.name)}</h3><div class="subline elide" title="${esc(m.model)}">${esc(m.model)}</div></div>
+ ${tag('',type.name,'kind '+type.color)}</div>
+ <div class="modelMeta">${local?'':`<div class="row">${ico('Server',14)}<span class="grow elide">${esc(modelVendor(m))}</span>${ico('KeyRound',13)}${m.has_key?'已保存密钥':'无密钥'}</div>`}
+ <div class="${local?'':'elide'}" title="${esc(details)}">${esc(details)}</div></div>
+ <div class="cardActions">${action}${active?tag('Check','已启用','mint'):''}<span class="spacer"></span>
+ ${local?tag('Check','内置','mint'):ib('edit-model','Pencil','编辑模型',m.id)+ib('del-model','Trash2','删除模型',m.id,'danger')}</div></article>`
+}
+function showModels(){
+ const emb=S.embedding,rerank=lookup(S.models,S.reranker);
+ const labels={all:'全部',...Object.fromEntries(Object.entries(categories).map(([key,v])=>[key,v.name]))};
+ const tabs=Object.entries(labels).map(([key,label])=>{
+  const n=key==='all'?S.models.length:S.models.filter(m=>m.type===key).length;
+  return `<button type="button" data-category="${key}" aria-pressed="${key===modelCategory}">${label}<span>${n}</span></button>`
+ }).join('');
+ page('模型设置','按用途管理模型。API 密钥由当前 Windows 账户加密保存。',btn('new-model','Plus','添加模型','primary'),
+ `<div class="modelBar">
+ <div class="modelTabs" role="group" aria-label="按模型分类筛选">${tabs}</div>
+ <label class="modelSearch">${ico('Search',16)}<input id="modelSearch" type="search" aria-label="搜索模型" value="${esc(modelFilter)}" placeholder="搜索模型或服务商"></label>
+ </div>
+ <div id="modelUse" class="caption"></div><div id="modelList"></div>
+ <h3 class="modelSub">知识库检索</h3>
+ <div class="notice retrieval">
+ <div class="row">${ico('Database',17)}<b>向量</b><span class="grow">${esc(emb.error||(S.embeddings?emb.model+(emb.env?' · 环境变量':''):'本地词频向量与 BM25'))}</span>
+ ${emb.env?btn('toggle-model','','停用','tiny',''):''}</div>
+ <div class="row">${ico('ListFilter',17)}<b>重排序</b><span class="grow">${esc(rerank?rerank.name+' · '+rerank.model:'未启用')}</span></div>
+ ${S.embeddings||rerank?'<div class="caption">已启用的服务也适用于本地摘录、工作流和消息渠道。更换向量模型后，请在知识库的「文档」页重建向量。</div>':''}</div>
+ <h3 class="modelSub">本地数据</h3><div class="row modelPath">${ico('HardDrive')}<code class="grow">${esc(S.data_dir)}</code>${ib('copy-path','Copy','复制数据目录')}</div>`);
+ const draw=()=>{
+  const search=modelFilter.toLowerCase().trim(),category=categories[modelCategory];
+  const matches=S.models.filter(m=>(!category||m.type===modelCategory)&&
+   [m.name,m.model,m.url,m.provider,modelVendor(m),categories[m.type].name].join(' ').toLowerCase().includes(search));
+  $('#modelUse').textContent=category&&matches.length?category.use:'';
+  $('#modelList').innerHTML=matches.length?`<div class="cards">${matches.map(renderModel).join('')}</div>`:
+   search?empty('Search','没有匹配的模型','试试其他名称、模型 ID 或服务商。'):
+   empty(category.icon,'还没有'+category.name+'模型',category.use)
+ };
+ for(const b of $$('[data-category]',main))b.onclick=()=>{
+  modelCategory=b.dataset.category;
+  for(const el of $$('[data-category]',main))el.setAttribute('aria-pressed',String(el===b));
+  draw()
+ };
+ $('#modelSearch').oninput=e=>{modelFilter=e.target.value;draw()};
+ draw()
+}
+const shareNote={
+ embedding:'启用 RAG 的知识库在导入、补建或重建时会发送文档分块，使用匹配向量检索时会发送查询。',
+ rerank:'检索到多个候选结果时，会发送用户问题和候选片段，包含所选的 Wiki、RAG 和图谱结果。'
+};
+async function toggleModel(id){
+ const m=id?lookup(S.models,id):{type:'embedding',name:'环境变量中的向量服务'};
+ const on=!id||activeModel(m),kind=categories[m.type].name;
+ const hint=on?(id?'停用后将保留模型配置和密钥，仍可再次启用。':'停用后将忽略环境变量。请在模型设置中添加服务后再启用。'):
+  `此设置将应用到所有知识库，包括本地摘录、工作流和渠道问答，同类已启用模型将被替换。${shareNote[m.type]}`;
+ const yes=await dialog({title:(on?'停用':'启用')+kind+'模型',width:484,ok:on?'确认停用':'确认启用',
+  html:`<strong>${esc(m.name)}</strong>${m.url?`<code class="modelAddress">${esc(m.url)}</code>`:''}<div class="notice ${on?'':'warn'}">${esc(hint)}</div>`});
+ if(!yes)return;
+ await api('set_active',{type:m.type,id:on?'':id});await refresh();showModels();toast(kind+'模型已'+(on?'停用':'启用'))
+}
+
+async function modelEditor(id){
+ const m=lookup(S.models,id)||{type:modelCategory==='all'?'chat':modelCategory};
+ const types=Object.entries(categories).map(([id,kind])=>({id,name:kind.name+'模型'}));
+ const draft=el=>{
+  const f=new FormData($('form',el));
+  return {...Object.fromEntries(f),id,type:id?m.type:f.get('type'),clear_key:f.has('clear_key')}
+ };
+ const saved=await dialog({title:id?'编辑模型':'添加模型',width:580,
+ html:`<div class="modelForm">
+ <label class="field">模型类别<select class="input" name="type" ${id?'disabled':''}>${opts(types,m.type)}</select></label>
+ <label class="field">服务商预设<select class="input" name="vendor"></select></label>
+ ${input('显示名称','name',m.name,'例如：项目问答','text',true)}
+ ${input('模型 ID','model',m.model,'填写服务商提供的模型 ID','text',true)}
+ <label class="field wide">接口协议<select class="input" name="provider"></select></label>
+ <label class="field wide">服务基础地址<input class="input" name="url" value="${esc(m.url)}" autocomplete="off"><small>包含接口版本路径，例如 /v1。本机服务可以使用 HTTP。</small></label>
+ <label class="field wide">API 密钥<input type="password" class="input" name="api_key" autocomplete="off" placeholder="${m.has_key?'留空保留原密钥':'本机服务可留空'}"></label>
+ ${m.has_key?'<label class="wide caption"><input type="checkbox" name="clear_key"> 清空已保存的密钥</label>':''}
+ <div id="typeHint" class="wide notice"></div>
+ <div class="row wide">${btn('test-model','Cable','测试连接')}<span class="caption grow" id="probeResult" role="status"></span></div>
+ </div>`,
+ setup:el=>{
+  const form=$('form',el),{type,vendor,provider,url,model,api_key}=form.elements;
+  const hint=$('#typeHint',el),probe=$('[data-act=test-model]',el),result=$('#probeResult',el);
+  const defaultProbe='发送内置样例，可能产生费用。测试不会保存配置。';
+  let serial=0;
+  const reset=()=>{serial++;result.textContent=defaultProbe;result.className='caption grow'};
+  const setPreset=(key,first=false)=>{
+   const service=vendors[key],kind=type.value;
+   provider.value=(id&&first?m.provider:service.provider)||'openai';
+   if(!first||!id)url.value=service.url;
+   if(!first){api_key.value='';model.value=''}
+   url.required=kind!=='chat'||key==='custom';
+   url.placeholder=url.required?'请输入服务基础地址':vendors[provider.value].url;
+   model.placeholder=service.sample||(['openai','jina'].includes(key)?categories[kind].sample:'请填写模型 ID')
+  };
+  const init=(first=false)=>{
+   const kind=type.value,choices=[{id:'openai',name:protocols[kind]}];
+   if(kind==='chat')choices.push({id:'anthropic',name:'Anthropic Messages'},{id:'gemini',name:'Google Gemini'});
+   provider.innerHTML=opts(choices);
+   const key=first&&id?vendorFor(m):presets[kind][0];
+   vendor.innerHTML=opts(presets[kind].map(id=>({id,name:vendors[id].name})),key);
+   setPreset(key,first);
+   if(activeModel(m)){
+    hint.classList.add('warn');
+    hint.textContent='此模型已启用，保存修改后全局生效。'+shareNote[kind]
+   }else hint.textContent=categories[kind].use
+  };
+  init(true);reset();
+  type.onchange=()=>init();
+  vendor.onchange=()=>setPreset(vendor.value);
+  url.oninput=()=>{
+   vendor.value=vendorFor({url:url.value,type:type.value,provider:provider.value});
+   url.required=type.value!=='chat'||vendor.value==='custom'
+  };
+  provider.onchange=()=>{vendor.value=provider.value;setPreset(provider.value)};
+  form.addEventListener('input',reset);
+  probe.onclick=async()=>{
+   if(!url.reportValidity()||!model.reportValidity())return;
+   const seq=++serial;
+   probe.disabled=true;result.textContent='正在测试连接…';result.className='caption grow';
+   try{
+    const msg=await api('test_model',draft(el));
+    if(seq===serial){result.textContent=msg;result.classList.add('success')}
+   }catch(e){if(seq===serial){result.textContent=e.message;result.classList.add('failed')}}
+   finally{probe.disabled=false}
+  }
+ },save:async(_,el)=>{
+  const data=draft(el);
+  if(activeModel(m)&&(m.url!==data.url.trim()||m.model!==data.model.trim())&&!await confirmBox('更改正在使用的服务','新的配置会立即用于所有知识库。'+shareNote[m.type]+'确定保存吗？'))throw Error('已取消修改，原配置仍然生效。');
+  return {...await api('save_model',data),type:data.type}
+ }});
+ if(saved){
+  modelFilter='';
+  if(modelCategory!=='all')modelCategory=saved.type;
+  await refresh();showModels();toast('模型已保存')
+ }
+}

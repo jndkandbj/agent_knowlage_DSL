@@ -1,0 +1,171 @@
+"""Typed model profiles and application-wide retrieval settings."""
+import engine
+import model_services
+from knowledge import _Embedder
+from storage import secret, uid
+
+LOCAL = {"id": "local", "name": "本地摘录", "provider": "local", "model": "原文检索", "type": "chat"}
+TYPES = ("chat", "embedding", "rerank", "vllm", "asr")
+
+
+def field(d, k, n=100, optional=False):
+    v = d.get(k, "")
+    if not isinstance(v, str) or "\0" in v or len(v) > n or (not optional and not v.strip()):
+        raise ValueError(f"请检查 {k} 字段（上限 {n} 字符）")
+    return v.strip()
+
+
+def credentials(item):
+    return dict(item, api_key=secret(item.get("key", ""), True))
+
+
+class Catalog:
+    def __init__(self, db, kb):
+        self.db, self.kb = db, kb
+        self.error = ""
+
+    def restore(self):
+        db, kb = self.db, self.kb
+        saved = db.get("meta", "embedding", True)
+        if saved.get("model"):
+            # A stable ID makes this safe to resume if interrupted between writes.
+            old_id = "legacy-embedding"
+            if not db.get("model", old_id, True):
+                db.put("model", dict(id=old_id, name=self._free_name(), type="embedding",
+                                     url=saved["url"], model=saved["model"], key=saved.get("key", ""),
+                                     provider="openai", revision=uid()))
+            saved = db.put("meta", dict(id="embedding", model_id=old_id))
+        try:
+            config = {} if saved else None
+            if saved.get("model_id"):
+                config = credentials(self.get(saved["model_id"], "embedding"))
+            kb.set_embedder(_Embedder(config))
+        except (ValueError, OSError) as exc:
+            self.error = str(exc)
+
+    def _free_name(self):
+        names = {m["name"] for m in self.db.all("model")}
+        candidate = "知识库向量"
+        i = 1
+        while candidate in names:
+            i += 1
+            candidate = f"知识库向量 {i}"
+        return candidate
+
+    def get(self, ident, kind):
+        item = LOCAL if ident == "local" else self.db.get("model", ident)
+        if item.get("type", "chat") != kind:
+            raise ValueError("模型类别与用途不匹配，请重新选择")
+        return item
+
+    def active(self, kind):
+        return self.db.get("meta", kind, True).get("model_id", "")
+
+    def state(self):
+        models = [LOCAL]
+        for item in self.db.all("model"):
+            item.setdefault("type", "chat")
+            item["has_key"] = bool(item.pop("key", ""))
+            models.append(item)
+        saved = self.db.get("meta", "embedding", True)
+        ident = saved.get("model_id", "")
+        selected = next((m for m in models if m["id"] == ident), {})
+        emb = self.kb._embedder
+        info = dict(id=ident, url=selected.get("url", ""), model=selected.get("model", emb.model),
+                    has_key=selected.get("has_key", False), env=not saved and bool(emb.identity),
+                    error=self.error)
+        return dict(models=models, embeddings=bool(emb.identity), embedding=info, reranker=self.active("rerank"))
+
+    def _draft(self, d):
+        old = self.db.get("model", d["id"]) if d.get("id") else {}
+        kind = d.get("type", old.get("type", "chat"))
+        if kind not in TYPES or (old and kind != old.get("type", "chat")):
+            raise ValueError("模型类别无效或已变更，请按类别新建模型")
+        item = dict(type=kind, provider=field(d, "provider"), model=field(d, "model", 256),
+                    url=field(d, "url", 1000, kind == "chat"))
+        if kind != "chat" and item["provider"] != "openai":
+            raise ValueError("该类别不支持此接口协议")
+        key = field(d, "api_key", 4096, True)
+        if not key and not d.get("clear_key") and old.get("key"):
+            if any(old[k] != item[k] for k in ("url", "provider")):
+                raise ValueError("服务地址或协议已变更，请重新填写密钥，或勾选清空密钥")
+            key = secret(old["key"], True)
+        if key and (not key.isascii() or not key.isprintable()):
+            raise ValueError("API 密钥格式不正确")
+        item["api_key"] = key
+        if kind == "chat":
+            engine._endpoint(item)
+        elif kind == "embedding":
+            _Embedder(item)
+        else:
+            model_services.validate(item)
+        return item
+
+    def test(self, d):
+        cfg = self._draft(d)
+        if cfg["type"] == "chat":
+            engine.run(cfg, [{"role": "user", "content": "请只回复 OK"}])
+            return "对话接口连接成功"
+        if cfg["type"] == "embedding":
+            vector = _Embedder(cfg).encode(["连接测试"])[0]
+            return f"向量接口连接成功 · {len(vector)} 维"
+        return model_services.probe(cfg)
+
+    def save(self, d, identity):
+        item = dict(self._draft(d), **identity, revision=uid())
+        active = item["type"] == "embedding" and self.active("embedding") == item["id"]
+        embedder = _Embedder(item) if active else None
+        item["key"] = secret(item.pop("api_key"))
+        self.db.put("model", item)
+        if active:
+            self.kb.set_embedder(embedder)
+            self.error = ""
+        return {"id": item["id"]}
+
+    def set_active(self, d):
+        kind = field(d, "type")
+        ident = field(d, "id", optional=True)
+        if kind not in ("embedding", "rerank") or "id" not in d:
+            raise ValueError("请选择知识库向量或重排序模型")
+        config = credentials(self.get(ident, kind)) if ident else {}
+        if kind == "embedding":
+            embedder = _Embedder(config)
+        elif ident:
+            model_services.validate(config)
+        self.db.put("meta", dict(id=kind, model_id=ident))
+        if kind == "embedding":
+            self.kb.set_embedder(embedder)
+            self.error = ""
+        return True
+
+    def save_embedding(self, d):
+        """Support the previous single-profile API."""
+        ident = ""
+        if d.get("enabled") is True:
+            current = self.active("embedding")
+            name = self.get(current, "embedding")["name"] if current else self._free_name()
+            saved = self.save(dict(d, type="embedding", provider="openai", id=current),
+                              dict(id=current or uid(), name=name))
+            ident = saved["id"]
+        return self.set_active(dict(type="embedding", id=ident))
+
+    def search(self, kb_ids, query, modes=None, limit=8):
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("检索结果数应为 1 到 100")
+        ident = self.active("rerank")
+        hits = self.kb.search(kb_ids, query, modes, min(100, 2 * limit) if ident else limit)
+        if ident and len(hits) > 1:
+            cfg = credentials(self.get(ident, "rerank"))
+            hits = model_services.rerank(cfg, query, hits)
+        return hits[:limit]
+
+    def recognize(self, filename, raw, ident):
+        from pathlib import PurePath
+        ext = PurePath(filename).suffix.lower()
+        if ext in model_services.IMAGE_EXTENSIONS:
+            kind = "vllm"
+        elif ext in model_services.AUDIO_EXTENSIONS:
+            kind = "asr"
+        else:
+            raise ValueError("不支持的图片或音频格式")
+        return model_services.convert(credentials(self.get(ident, kind)), filename, raw)

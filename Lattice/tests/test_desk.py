@@ -1,0 +1,338 @@
+"""Desktop integration against isolated local databases and a loopback model."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from desk import Desk, Job, MODES, TOOLS
+from storage import secret
+
+if __package__:
+    from .test_engine import TOKEN, action, fake_model, final
+else:
+    from test_engine import TOKEN, action, fake_model, final
+
+
+class DesktopIntegration(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, LATTICE_EMBED_BASE_URL="", LATTICE_EMBED_MODEL="", LATTICE_EMBED_API_KEY="")
+        env.start()
+        self.addCleanup(env.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.desk = Desk(self.home / "data")
+        self.addCleanup(lambda: self.desk.close())
+        self.project = self.home / "project"
+        self.project.mkdir()
+        self.seed = self.desk.call("state", {})
+        self.kb = self.seed["bases"][0]["id"]
+        self.aid = next(a["id"] for a in self.seed["agents"] if a["name"] == "资料助手")
+
+    def poll(self, job, respond=None):
+        end = time.monotonic() + 25
+        seen = set()
+        while time.monotonic() < end:
+            report = self.desk.call("poll", job)
+            if report["state"] != "running":
+                return report
+            pending = report["approval"]
+            if pending and pending["id"] not in seen:
+                seen.add(pending["id"])
+                accepted = respond(pending) if respond else False
+                self.desk.call("respond", dict(job, request=pending["id"], accepted=accepted))
+            time.sleep(0.015)
+        self.desk.call("cancel", job)
+        self.fail("任务未按时完成")
+
+    def kb_op(self, op, *args):
+        return self.desk.call("kb", {"fn": op, "args": list(args)})
+
+    def other_base(self):
+        other = self.kb_op("create_base", "乙项目")["id"]
+        src = "# 星桥项目\n星桥项目计划于 12 月 25 日内测。\n星桥项目依赖紫色服务。\n"
+        self.kb_op("import_file", other, "另一份.md", base64.b64encode(src.encode()).decode())
+        return other
+
+    def model_agent(self, config, **overrides):
+        cfg = dict(config, name="回环服务", api_key=TOKEN if os.name == "nt" else "")
+        model = self.desk.call("save_model", cfg)
+        data = dict(name="模型助手", model_id=model["id"], kb_ids=[self.kb], modes=MODES,
+                    tools=TOOLS, mcp=[{"name": "example", "command": "node.exe", "args": ["example.js"]}])
+        data.update(overrides)
+        return self.desk.call("save_agent", data)
+
+    def test_binding_source_modes_rebind_and_reopen(self):
+        other = self.other_base()
+        agent = self.desk.call("save_agent", dict(name="发布顾问", model_id="local", kb_ids=[self.kb], modes=MODES))
+        ask = dict(agent_id=agent["id"], question="星桥项目依赖什么，什么时候内测？")
+        first = self.poll(self.desk.call("chat", ask))
+        self.assertEqual(first["state"], "done", first["error"])
+        self.assertIn("6 月 18 日", first["out"]["answer"])
+        self.assertNotIn("12 月 25 日", first["out"]["answer"])
+        thread = first["out"]["thread_id"]
+        previous = self.desk.call("messages", {"id": thread})
+        self.assertEqual([r["role"] for r in previous], ["user", "assistant"])
+        self.assertTrue(all(r["kb_id"] == self.kb for r in previous[-1]["sources"]))
+        self.assertEqual({r["mode"] for r in previous[-1]["sources"]}, set(MODES))
+        self.desk.call("save_agent", dict(agent, kb_ids=[other], modes=["rag"]))
+        with self.assertRaisesRegex(ValueError, "新建对话"):
+            self.desk.chat(dict(ask, thread_id=thread), Job())
+        with self.assertRaisesRegex(ValueError, "绑定"):
+            self.kb_op("delete_base", other)
+        self.desk.close()
+        self.desk = Desk(self.home / "data")
+        self.assertEqual(len(self.desk.state()["bases"]), 2)
+        second = self.desk.chat(ask, Job())
+        self.assertIn("12 月 25 日", second["answer"])
+        self.assertNotIn("6 月 18 日", second["answer"])
+        self.assertNotEqual(second["thread_id"], thread)
+
+    def test_multi_turn_cloud_context_with_scoped_sources(self):
+        self.other_base()
+        with fake_model(final("首答 [1]"), final("追问答复 [1]")) as (cfg, records):
+            agent = self.model_agent(cfg, tools=[], mcp=[])
+            one = self.desk.chat({"agent_id": agent["id"], "question": "星桥项目何时内测？"}, Job())
+            two = self.desk.chat({"agent_id": agent["id"], "thread_id": one["thread_id"],
+                                  "question": "试用多久？"}, Job())
+            self.assertEqual(two["thread_id"], one["thread_id"])
+            self.assertEqual(len(records), 2)
+            request = json.dumps(records[0][2], ensure_ascii=False)
+            self.assertIn("6 月 18 日", request)
+            self.assertNotIn("12 月 25 日", request)
+            self.assertIn("首答 [1]", str(records[1][2]["messages"]))
+            self.assertNotIn("tools", records[1][2])
+            saved = self.desk.call("messages", {"id": one["thread_id"]})
+            self.assertEqual(len(saved), 4)
+            self.assertNotIn(TOKEN, repr(saved))
+            if os.name == "nt":
+                self.assertEqual(records[0][1]["Authorization"], "Bearer " + TOKEN)
+            with self.assertRaisesRegex(ValueError, "使用"):
+                self.desk.call("remove", dict(kind="model", id=agent["model_id"]))
+
+    @unittest.skipUnless(os.name == "nt", "DPAPI is a Windows feature")
+    def test_embedding_settings_roundtrip_and_removal(self):
+        config = dict(enabled=True, url="https://example.invalid/v1", model="demo-embed")
+        with patch("knowledge.urllib.request.build_opener") as network:
+            self.desk.call("save_embedding", dict(config, api_key=TOKEN))
+            info = self.desk.state()
+            self.assertTrue(info["embeddings"])
+            self.assertTrue(info["embedding"]["has_key"])
+            self.assertNotIn(TOKEN, repr(info))
+            self.desk.call("save_embedding", config)
+            with self.assertRaisesRegex(ValueError, "密钥"):
+                self.desk.call("save_embedding", dict(config, url="https://changed.invalid"))
+            self.desk.close()
+            self.desk = Desk(self.home / "data")
+            self.assertEqual(self.desk.kb._embedder.key, TOKEN)
+            self.assertEqual(self.desk.kb._embedder.model, config["model"])
+            self.desk.call("save_embedding", {"enabled": False})
+            self.desk.close()
+            with patch.dict(os.environ, LATTICE_EMBED_BASE_URL=config["url"], LATTICE_EMBED_MODEL="env"):
+                self.desk = Desk(self.home / "data")
+                self.assertFalse(self.desk.state()["embeddings"])
+                self.assertNotIn("key", self.desk.db.get("meta", "embedding"))
+            network.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "DPAPI is a Windows feature")
+    def test_dpapi_save_update_and_channel_binding(self):
+        with fake_model() as (cfg, records):
+            agent = self.model_agent(cfg)
+            raw = self.desk.db.get("model", agent["model_id"])
+            self.assertNotEqual(raw["key"], TOKEN)
+            self.assertEqual(secret(raw["key"], True), TOKEN)
+            state = self.desk.state()
+            self.assertNotIn(TOKEN, repr(state))
+            self.assertNotIn(raw["key"], repr(state))
+            model = next(m for m in state["models"] if m["id"] == raw["id"])
+            self.assertTrue(model["has_key"])
+            self.desk.call("save_model", dict(model, name="改名"))
+            with self.assertRaisesRegex(ValueError, "密钥"):
+                self.desk.call("save_model", dict(model, url="https://example.invalid/v1"))
+            self.assertFalse(records)
+            self.desk.call("save_model", dict(model, clear_key=True))
+            self.assertFalse(self.desk.db.get("model", model["id"])["key"])
+            channel = dict(action="save", kind="wechat", agent_id=agent["id"], allowed=["subscriber"],
+                           token=TOKEN, port=11328)
+            reply = self.desk.call("channels", channel)
+            self.assertNotIn(TOKEN, repr(reply))
+            self.assertIn(agent["id"], self.desk.links.bound_ids())
+            saved = self.desk.db.get("channel", "wechat")
+            self.assertEqual(secret(saved["token"], True), TOKEN)
+            self.assertNotIn(TOKEN, str(saved))
+            with self.assertRaisesRegex(ValueError, "渠道"):
+                self.desk.call("remove", {"kind": "agent", "id": agent["id"]})
+            self.desk.call("channels", {"action": "clear", "kind": "wechat"})
+            self.assertNotIn(agent["id"], self.desk.links.bound_ids())
+
+    def test_channels_no_desktop_tools_or_mixed_context(self):
+        with fake_model(final("用户甲答复"), final("用户乙答复"), final("继续甲")) as (cfg, records):
+            agent = self.model_agent(cfg)
+            aid = agent["id"]
+            self.desk.call("channels", dict(action="save", kind="ilink", agent_id=aid, allowed=[]))
+            self.assertIn(aid, self.desk.links.bound_ids())
+            self.assertEqual(self.desk.external_ask(aid, "星桥用户甲", "ilink:001"), "用户甲答复")
+            self.assertEqual(self.desk.external_ask(aid, "星桥用户乙", "ilink:002"), "用户乙答复")
+            self.assertEqual(self.desk.external_ask(aid, "星桥后续问题", "ilink:001"), "继续甲")
+            self.assertTrue(all("tools" not in r[2] for r in records))
+            self.assertNotIn("用户甲", repr(records[1][2]))
+            self.assertNotIn("用户乙", repr(records[2][2]))
+            self.assertIn("用户甲答复", repr(records[2][2]))
+            self.assertEqual(self.desk.state()["threads"], [])
+            threads = self.desk.db.all("thread")
+            self.assertEqual(len(threads), 2)
+            with self.assertRaisesRegex(ValueError, "外部渠道"):
+                self.desk.call("messages", {"id": threads[0]["id"]})
+
+    def test_workflow_metadata_legacy_defaults_partial_updates_and_reopen(self):
+        old = self.seed["flows"][0]
+        self.assertEqual(old["agent_refs"], ["资料助手", "验收专员"])
+        self.assertEqual(old["created"], old["updated"])
+        self.assertFalse(old["favorite"] or old["archived"] or old["tags"] or old["folder"])
+        changed = self.desk.call("save_flow", dict(id=old["id"], folder="  项目复核 ", favorite=True,
+            description="  复核工作  ", tags=["发布 ", "  内部", "发布"], created=-1))
+        self.assertEqual(changed["script"], old["script"])
+        self.assertEqual(changed["question"], old["question"])
+        self.assertEqual(changed["created"], old["created"])
+        self.assertEqual(changed["tags"], ["发布", "内部"])
+        self.assertEqual(changed["description"], "复核工作")
+        self.desk.call("save_flow", dict(id=old["id"], name="新名称", script="result=question"))
+        self.desk.close()
+        self.desk = Desk(self.home / "data")
+        saved = self.desk.state()["flows"][0]
+        self.assertEqual(saved["name"], "新名称")
+        self.assertEqual(saved["agent_refs"], [])
+        self.assertEqual(saved["folder"], "项目复核")
+        self.assertTrue(saved["favorite"])
+        self.assertEqual(saved["tags"], changed["tags"])
+        self.assertEqual(saved["question"], old["question"])
+
+    def test_workflow_metadata_validation(self):
+        old = self.seed["flows"][0]
+        for change in [dict(archived=1), dict(favorite="false"), dict(folder="a"*61),
+                       dict(description="a"*1001), dict(tags="甲"), dict(tags=[None]),
+                       dict(tags=[" "]), dict(tags=["甲"*33]), dict(tags=["甲"]*21),
+                       dict(script="def "), dict(script=""), dict(name="")]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.desk.call("save_flow", dict(id=old["id"], **change))
+        self.assertEqual(self.desk.state()["flows"], [old])
+
+    def test_workflow_batch_organization_is_atomic_and_preserves_scripts(self):
+        old = self.seed["flows"][0]
+        new = self.desk.call("save_flow", dict(name="副本", script=old["script"], tags=["复核"]))
+        ids = [old["id"], new["id"]]
+        for invalid in [dict(ids=ids+["gone"], folder="待办"), dict(ids=ids, archived=1),
+                        dict(ids=ids, script="result=''"), dict(ids=[], favorite=True)]:
+            with self.assertRaises(ValueError):
+                self.desk.call("organize_flows", invalid)
+        self.assertEqual(self.desk.state()["flows"][1], old)
+        count = self.desk.call("organize_flows", dict(ids=ids*2, folder=" 目标 ", archived=True,
+                                                       favorite=True, script="ignored"))
+        self.assertEqual(count, 2)
+        current = {f["id"]: f for f in self.desk.state()["flows"]}
+        for flow in (old, new):
+            updated = current[flow["id"]]
+            self.assertTrue(updated["archived"] and updated["favorite"])
+            self.assertEqual(updated["folder"], "目标")
+            for key in ("created", "question", "tags", "script"):
+                self.assertEqual(updated[key], flow[key])
+        self.desk.call("organize_flows", dict(ids=ids, archived=False, folder=""))
+        for flow in self.desk.state()["flows"]:
+            self.assertFalse(flow["archived"] or flow["folder"])
+            self.assertTrue(flow["favorite"])
+
+    def test_workflow_run_summary_counts_all_and_updates_after_removal(self):
+        old = self.seed["flows"][0]
+        other = self.desk.call("save_flow", dict(name="空白", script="result=question"))
+        for n in range(41, -1, -1):
+            self.desk.db.put("run", dict(flow_id=old["id"], id=str(n), status="done", started=n,
+                                          ended=n+1, result="不可放入摘要"))
+        flows = {f["id"]: f for f in self.desk.state()["flows"]}
+        self.assertEqual(flows[other["id"]]["run_count"], 0)
+        self.assertIsNone(flows[other["id"]]["last_run"])
+        self.assertEqual(flows[old["id"]]["run_count"], 42)
+        self.assertEqual(flows[old["id"]]["last_run"], dict(id="41", status="done", started=41, ended=42))
+        self.assertEqual(self.desk.call("runs", old)[0]["id"], "41")
+        self.desk.call("remove", dict(kind="run", id="41"))
+        by_id = {f["id"]: f for f in self.desk.state()["flows"]}
+        self.assertEqual(by_id[old["id"]]["run_count"], 41)
+        self.assertEqual(by_id[old["id"]]["last_run"]["id"], "40")
+
+    def test_demo_flow_requires_matching_script_and_records_both_steps(self):
+        flow = self.seed["flows"][0]
+        with self.assertRaisesRegex(ValueError, "脚本"):
+            self.desk.run_flow(flow, Job())
+        with self.assertRaisesRegex(ValueError, "脚本"):
+            self.desk.run_flow(dict(flow, confirmed=True, script="result='不同'"), Job())
+        self.assertFalse(self.desk.call("runs", flow))
+        start = self.desk.call("run_flow", dict(flow, confirmed=True, channel="feishu"))
+        summary = self.poll(start)
+        self.assertEqual(summary["state"], "done", summary["error"])
+        self.assertIn("验收核对", summary["out"]["result"])
+        self.assertIn("90%", summary["out"]["result"])
+        detail = self.desk.call("run_detail", start)
+        self.assertEqual(detail["channel"], "")  # Desktop inputs cannot override the origin.
+        self.assertEqual(detail["status"], "done")
+        steps = [data for k, data in detail["events"] if k == "step"]
+        self.assertEqual([r["agent"] for r in steps], ["资料助手", "验收专员"])
+        self.assertIn(steps[0]["output"], steps[1]["input"])
+        self.assertEqual(self.desk.call("runs", flow)[0]["id"], start["id"])
+        self.desk.call("remove", {"kind": "flow", "id": flow["id"]})
+        self.assertFalse(self.desk.call("runs", flow))
+        with self.assertRaisesRegex(ValueError, "记录不存在"):
+            self.desk.call("run_detail", start)
+
+    def test_custom_flow_controls_and_cloud_tool_suppression(self):
+        with fake_model(final("第一步"), final("第二步")) as (cfg, records):
+            agent = self.model_agent(cfg)
+            script = f'''a = ask("{agent["id"]}", question)
+print(a)
+result = ask("模型助手", a + "核查星桥项目")
+'''
+            flow = self.desk.call("save_flow", dict(name="核查示例", script=script, question="星桥项目"))
+            job = self.desk.call("run_flow", dict(flow, confirmed=True))
+            status = self.poll(job)
+            self.assertEqual(status["state"], "done", status["error"])
+            self.assertEqual(status["out"]["result"], "第二步")
+            self.assertIn(("log", "第一步"), status["events"])
+            self.assertIn("第一步核查星桥项目", repr(records[-1][2]))
+            self.assertTrue(all("tools" not in r[2] for r in records))
+        failed = self.desk.call("save_flow", dict(name="故障", script="result=ask('不存在', 'hi')"))
+        failed_job = self.desk.call("run_flow", dict(failed, confirmed=True))
+        self.assertEqual(self.poll(failed_job)["state"], "error")
+        self.assertIn("Agent", self.desk.call("run_detail", failed_job)["error"])
+
+    def test_reopen_interrupted_run_never_reruns_script(self):
+        flow = self.seed["flows"][0]
+        self.desk.db.put("run", dict(id="aborted", flow_id=flow["id"], status="running"))
+        self.desk.close()
+        self.desk = Desk(self.home / "data")
+        runs = self.desk.call("runs", flow)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["status"], "interrupted")
+        self.assertFalse(self.desk.jobs)
+
+    def test_desktop_approval_round_trip(self):
+        write = action(("write_file", {"path": "answer.txt", "content": "只写在临时项目"}))
+        with fake_model(write, final("拒绝完成"), write, final("写入完成")) as (cfg, records):
+            agent = self.model_agent(cfg)
+            chat = dict(agent_id=agent["id"], project=str(self.project), question="星桥项目")
+            denied = self.poll(self.desk.call("chat", chat))
+            self.assertEqual(denied["state"], "done", denied["error"])
+            self.assertFalse((self.project / "answer.txt").exists())
+            self.assertIn("拒绝", records[1][2]["messages"][-1]["content"])
+
+            def approve(req):
+                self.assertEqual(req["tool"], "write_file")
+                self.assertIn("只写在临时项目", req["details"])
+                return True
+
+            accepted = self.poll(self.desk.call("chat", chat), respond=approve)
+            self.assertEqual(accepted["state"], "done", accepted["error"])
+            self.assertEqual((self.project / "answer.txt").read_text(encoding="utf-8"), "只写在临时项目")
+            self.assertTrue(any(k == "tool" and v["status"] == "done" for k, v in accepted["events"]))
