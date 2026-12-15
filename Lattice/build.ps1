@@ -6,10 +6,13 @@
 param(
     [switch]$Zip,
     [switch]$SideBySide,
-    [string]$SitePackages = (Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\site-packages')
+    [string]$SitePackages = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if (!$SitePackages) {
+    $SitePackages = Join-Path (Join-Path $PSScriptRoot '..') '.work\site-packages'
+}
 
 $root = [IO.Directory]::GetParent($PSScriptRoot).FullName
 $work = Join-Path $root '.work'
