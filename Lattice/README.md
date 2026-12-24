@@ -1,17 +1,20 @@
-# 智枢智能工作台 · Windows 预览版 0.3
+# 智枢智能工作台 · 网页端预览版 0.3
 
 在本机创建知识库，给每个 Agent 选定资料范围，再从对话、Python 工作流或消息渠道调用它。智枢独立运行，知识库设计参考了 WeKnora 的检索融合、Wiki 和图谱处理方式，采用适合单人使用的本地实现。
 
-## 第一次打开
+## 网页端运行
 
-**从 0.1 或 0.2 升级时，请先退出旧版，备份下文列出的数据文件，再把新版解压到新目录。** 两个版本共用本机工作区，请勿同时运行。首次打开新版会沿用旧库的三种检索方式，把已有模型归入「对话」，把已启用的向量配置迁入「向量」并保持启用。升级后请在「设置 → 模型」核对服务地址和启用状态，并在「设置 → MCP」和「设置 → Skills」检查资源目录。
+这个项目本身就是网页端应用。无需 WebView2、桌面安装包或 CPython 嵌入运行库，安装 Python 3.12 或更高版本和项目依赖后，在项目根目录运行：
 
-完整解压 `Lattice-Windows-x64.zip`，保留同目录下的运行库和文件夹。**在文件资源管理器双击新版目录里的 `Lattice.exe`**。压缩包内的目录名为 `Lattice-Windows`，并排构建的新版目录名为 `Lattice-Windows-v0.3`。如果浏览器地址栏以 `file:///` 开头并指向 `web/index.html`，请点击页面里的「复制程序路径」，将路径粘贴到文件资源管理器的地址栏，按回车。只有运行桌面程序才会启动本地服务。
+~~~powershell
+python -m pip install -r requirements.txt
+python app.py
+~~~
 
-支持 Windows 10/11 x64，需要 .NET Framework 4.8 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。内置 Python 3.13，无需安装 Codex、Node.js 或另配 Python。此预览版尚未做数字签名。
-
+终端会输出一个 `http://127.0.0.1:端口/#令牌` 地址。把完整地址复制到浏览器即可打开工作台。按 `Ctrl+C` 停止服务。桌面封装和 `build.ps1` 仅用于需要单文件 Windows 程序的场景，网页端运行不依赖它们。
 ## 0.3 更新概览
 
+- Agent harness 已迁移到 `openai-agents==0.30.0`。网页层和 `Desk.complete()` 的调用契约保持不变，OpenAI、Anthropic、Gemini、工具权限、审批、MCP、Skills、子 Agent 和工作流继续由现有适配层处理。
 - 对话区支持上传 PNG、JPG、GIF、WebP、文本、PDF、DOCX、PPTX 和 XLSX。每条消息最多 8 个附件，单个最多 8 MiB，合计最多 12 MiB。图片会作为图片材料发送，文档会提取文字后发送。单个附件最多提取 240000 字符，每条消息累计最多提取 600000 字符。
 - MCP 和 Skills 在设置中分别管理。可以新建、搜索、编辑、启停和导入 ZIP。Skill ZIP 必须包含一个 `SKILL.md`，MCP ZIP 会保留压缩包内的启动文件和附属文件。
 - 新建或编辑 Agent 时，可以选择知识库、MCP、Skill、子 Agent 和工作流。资源管理与 Agent 绑定分开，绑定关系会显示在设置列表中。
@@ -53,29 +56,12 @@ result = ask("验收专员", f"请根据验收标准核对以下资料。\n{fact
 - 对话服务会收到提示词、问题、相关资料、近期对话和工具结果。工作流显式传给下一位 Agent 的内容也会进入它的请求。视觉和语音识别服务会收到经确认的完整文件。请按资料的分享范围设置模型、绑定和渠道允许名单。服务商可能按用量计费，包含测试连接。
 - 本机对话授权读取后，文件与技能指南可自动读取。写文件、终端、Git 和 MCP 逐次审批。工作流和消息渠道调用 Agent 时不开放项目工具。**Python 脚本、终端命令和 MCP 服务均以当前 Windows 账号权限运行，可以访问本机文件和网络，没有安全沙箱。** 只运行已经审阅并信任的内容。停止任务无法撤销已完成的操作。
 
-## 从源码构建与验证
+## 开发测试
 
-在含 `Lattice` 源码目录的项目根目录下准备以下依赖。使用 Windows 自带的 Framework64 C# 编译器。第三方组件的许可证随程序分发。
-
-- [CPython 3.13.12 Windows embeddable x64](https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip) 解压到 `.work\python`。
-- [Microsoft.Web.WebView2 1.0.3537.50](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3537.50) 的 NuGet 包解压到 `.work\webview`。
-- 准备安装了 `pypdf==6.21.4` 的目录，传给 `-SitePackages`。下例使用本地目标目录。
+网页端源码不需要桌面打包即可运行。安装 `requirements.txt` 后，在项目根目录执行：
 
 ~~~powershell
-python -m pip install --target .\.work\site-packages pypdf==6.21.4
-powershell.exe -NoProfile -File .\Lattice\build.ps1 -Zip -SitePackages .\.work\site-packages
-.\Lattice-Windows\runtime\python.exe -B -X utf8 -m unittest discover -s Lattice\tests -v
+python -m unittest discover -s tests -v
 ~~~
 
-给构建命令加上 `-SideBySide` 可将本机新版输出到 `Lattice-Windows-v0.3`，验证时同步调整上方运行库路径。可选的界面测试需要 Node.js、Playwright 和 Microsoft Edge。默认构建后依次执行下列命令。测试使用临时数据目录和本机模拟服务，无需真实密钥或消息账号。
-
-~~~powershell
-node Lattice/tests/desktop.cjs
-node Lattice/tests/flows.cjs
-node Lattice/tests/channel_flows.cjs
-node Lattice/tests/launcher.cjs
-node Lattice/tests/knowledge.cjs
-node Lattice/tests/base_modes.cjs
-node Lattice/tests/models.cjs
-node Lattice/tests/approval.cjs
-~~~
+测试使用临时数据目录和本机模拟服务，无需真实密钥或消息账号。

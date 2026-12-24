@@ -900,7 +900,7 @@ def _action(name, args, root, schemas, servers, emit, approve, cancelled, key, d
     return _result(_sanitize(output, key)), state != "done"
 
 
-def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(), disabled_skills=(),
+def _legacy_run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(), disabled_skills=(),
         skill_data=None,
         agents=(), workflows=(), delegations=None,
         emit=lambda kind, data: None, approve=lambda tool, details: False,
@@ -971,3 +971,28 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
             results.append((cid, name, output, failed))
         turns.extend(_replies(provider, results))
     raise RuntimeError("已达到本轮工具调用上限")
+
+
+def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(), disabled_skills=(),
+        skill_data=None,
+        agents=(), workflows=(), delegations=None,
+        emit=lambda kind, data: None, approve=lambda tool, details: False,
+        cancelled=lambda: False) -> str:
+    """Run one user turn through OpenAI Agents SDK.
+
+    The migration copy keeps the previous implementation as ``_legacy_run``
+    for a safe fallback when the bundled SDK is unavailable.  The public
+    contract remains unchanged for ``desk.py`` and channel callers.
+    """
+    try:
+        from agents_harness import run as sdk_run
+    except (ImportError, ModuleNotFoundError):
+        return _legacy_run(config, messages, project=project, tools=tools, mcp=mcp,
+                           disabled_skills=disabled_skills, skill_data=skill_data,
+                           agents=agents, workflows=workflows, delegations=delegations,
+                           emit=emit, approve=approve, cancelled=cancelled)
+    import sys
+    return sdk_run(sys.modules[__name__], config, messages, project=project, tools=tools, mcp=mcp,
+                   disabled_skills=disabled_skills, skill_data=skill_data,
+                   agents=agents, workflows=workflows, delegations=delegations,
+                   emit=emit, approve=approve, cancelled=cancelled)

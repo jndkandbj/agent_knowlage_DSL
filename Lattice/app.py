@@ -1,4 +1,4 @@
-"""Loopback transport for a single Windows desktop session."""
+"""Loopback transport for the local web browser session."""
 import argparse
 import json
 import os
