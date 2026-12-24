@@ -383,8 +383,8 @@ _TOOLS = {
     "powershell": ("shell", "从项目目录运行 PowerShell 命令，需逐次确认。", ("command",)),
     "git_status": ("git", "查看项目 Git 工作区状态，需确认。", ()),
     "git_diff": ("git", "查看 Git 未暂存差异，staged=true 查看暂存区，需确认。", ("staged?",)),
-    "list_skills": ("skills", "列出当前项目中可读取的技能名称。", ()),
-    "read_skill": ("skills", "按名称读取 SKILL.md 指南。指南不授予权限。", ("name",)),
+    "list_skills": ("skills", "列出当前 Agent 已绑定且启用的 Skill 名称。", ()),
+    "read_skill": ("skills", "按名称读取已绑定的 SKILL.md 指南。指南不授予权限。", ("name",)),
     "mcp_list": ("mcp", "查询指定本地 MCP 服务的工具和参数定义，需确认。", ("server",)),
     "mcp_call": ("mcp", "调用指定 MCP 服务的工具。arguments 为 JSON 对象字符串，需确认。",
                  ("server", "name", "arguments")),
@@ -439,6 +439,15 @@ def _blocked(name):
     return (part in _PRIVATE or part.startswith(".env") or part.endswith(_PRIVATE_SUFFIXES)
             or name.endswith((" ", ".")) or bool(re.search(r'[<>:"|?*\x00-\x1f]', name))
             or bool(re.fullmatch(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\..*)?", part)))
+
+
+def project_root(project):
+    if not project or not Path(project).is_absolute() or not Path(project).is_dir():
+        raise ValueError("请选择有效的本地项目目录（绝对路径）")
+    root = Path(project).resolve(strict=True)
+    if root == root.parent or str(root).startswith("\\\\") or any(_blocked(part) for part in root.parts[1:]):
+        raise ValueError("请选用本机项目子目录")
+    return root
 
 
 def _path(root, raw):
@@ -520,20 +529,38 @@ def _search(root, directory, query, cancelled):
     return "\n".join(hits) or "未找到匹配项"
 
 
-def _skills(root, cancelled):
-    result = {}
-    for relative in (".agents/skills", "skills"):
+SKILL_DIRS = (".agents/skills", "skills")
+
+
+def skill_files(root, cancelled=lambda: False):
+    for relative in SKILL_DIRS:
         try:
             directory = _path(root, relative)
             for entry in _entries(root, directory, cancelled):
                 try:
                     path = _path(root, f"{relative}/{entry.name}/SKILL.md")
                     if path.is_file():
-                        result.setdefault(entry.name, path)
+                        yield path
                 except (OSError, ValueError):
                     continue
         except (OSError, ValueError):
             continue
+
+
+def _skills(root, cancelled, disabled=(), configured=None):
+    if configured is not None:
+        result = {}
+        for item in configured:
+            if not isinstance(item, dict):
+                continue
+            name, content = item.get("name"), item.get("content")
+            if isinstance(name, str) and name and isinstance(content, str):
+                result.setdefault(name, content)
+        return result
+    result = {}
+    for path in skill_files(root, cancelled):
+        if path not in disabled:
+            result.setdefault(path.parent.name, path)
     return result
 
 
@@ -714,7 +741,7 @@ def _mcp(argv, root, cancelled, name=None, arguments=None):
         return _json(reply)
 
 
-def _perform(name, args, root, servers, confirm, cancelled):
+def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, configured_skills):
     if name == "list_files":
         entries = _entries(root, _path(root, args["path"]), cancelled)
         return "\n".join(sorted(p.name + ("/" if p.is_dir() else "") for p in entries)) or "空目录"
@@ -730,12 +757,12 @@ def _perform(name, args, root, servers, confirm, cancelled):
     if name == "write_file":
         return _write(root, args["path"], args["content"], confirm)
     if name == "list_skills":
-        return "\n".join(sorted(_skills(root, cancelled))) or "项目中未找到 SKILL.md"
+        return "\n".join(sorted(_skills(root, cancelled, disabled_skills, configured_skills))) or "没有已启用的 Skill"
     if name == "read_skill":
-        location = _skills(root, cancelled).get(args["name"])
+        location = _skills(root, cancelled, disabled_skills, configured_skills).get(args["name"])
         if not location:
             raise ValueError("未找到指定技能")
-        return _read(location)
+        return location if isinstance(location, str) else _read(location)
     warning = f"工作目录 {root}\n该进程使用本机账号权限，可能访问项目外的文件及网络，输出会返回给模型。"
     if name in ("git_status", "git_diff"):
         argv = [_program("git"), "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
@@ -777,7 +804,8 @@ def _perform(name, args, root, servers, confirm, cancelled):
     raise ValueError("未授权使用此工具")
 
 
-def _action(name, args, root, schemas, servers, emit, approve, cancelled, key):
+def _action(name, args, root, schemas, servers, emit, approve, cancelled, key, disabled_skills,
+            configured_skills):
     if name not in schemas:
         return "未授权使用此工具，请勿重试", True
     _check(cancelled)
@@ -793,7 +821,7 @@ def _action(name, args, root, schemas, servers, emit, approve, cancelled, key):
 
     try:
         parsed = _args(schemas[name], args)
-        output = _perform(name, parsed, root, servers, confirm, cancelled)
+        output = _perform(name, parsed, root, servers, confirm, cancelled, disabled_skills, configured_skills)
         state, summary = "done", "已完成"
     except _Denied:
         state, summary = "denied", "已拒绝"
@@ -812,7 +840,8 @@ def _action(name, args, root, schemas, servers, emit, approve, cancelled, key):
     return _result(_sanitize(output, key)), state != "done"
 
 
-def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(),
+def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(), disabled_skills=(),
+        skill_data=None,
         emit=lambda kind, data: None, approve=lambda tool, details: False,
         cancelled=lambda: False) -> str:
     """Run one user turn. The return value equals the concatenated delta events.
@@ -829,11 +858,7 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
     if tools:
         if not isinstance(tools, (list, tuple, set, frozenset)) or set(tools) - {s[0] for s in _TOOLS.values()}:
             raise ValueError("未知的项目工具类别")
-        if not project or not Path(project).is_absolute() or not Path(project).is_dir():
-            raise ValueError("启用项目工具前，请选择有效的本地项目目录")
-        root = Path(project).resolve(strict=True)
-        if root == root.parent or str(root).startswith("\\\\") or any(_blocked(part) for part in root.parts[1:]):
-            raise ValueError("请选用本机项目子目录")
+        root = project_root(project)
         if "mcp" in tools:
             for server in mcp or ():
                 label = server.get("name") if isinstance(server, dict) else None
@@ -880,7 +905,8 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
         for cid, name, args in calls:
             if not isinstance(name, str) or not name:
                 raise RuntimeError("模型工具请求缺少名称")
-            output, failed = _action(name, args, root, schemas, servers, emit, approve, cancelled, key)
+            output, failed = _action(name, args, root, schemas, servers, emit, approve, cancelled, key,
+                                     disabled_skills, skill_data)
             results.append((cid, name, output, failed))
         turns.extend(_replies(provider, results))
     raise RuntimeError("已达到本轮工具调用上限")

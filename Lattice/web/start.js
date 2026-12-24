@@ -41,6 +41,15 @@ async function handleAction(b){
   case 'discover-models':return discoverModels();
   case 'edit-model':return modelEditor(id);
   case 'toggle-model':return toggleModel(id);
+  case 'new-mcp':return mcpEditor();
+  case 'edit-mcp':return mcpEditor(id);
+  case 'bind-mcp':return bindMcpAgent(id);
+  case 'toggle-mcp':case 'remove-mcp':return changeMcp(id,act==='remove-mcp');
+  case 'skill-project':return navigate('skills');
+  case 'refresh-skills':return showSkills();
+  case 'new-skill':return skillEditor();
+  case 'edit-skill':return skillEditor(id);
+  case 'toggle-skill':case 'remove-skill':return changeSkill(id,act==='remove-skill');
   case 'new-flow':return newFlow();
   case 'model-info':return navigate('models');
   case 'pick-agent':return pickAgent();

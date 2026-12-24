@@ -122,14 +122,17 @@ async function showChat(newAnswer=false){
  };
  q.focus()
 }
+function bindFolderPicker(el){
+ if(!bridge)return;
+ const handler=e=>{$('[name=project]',el).value=e.data};
+ bridge.addEventListener('message',handler);
+ el.onclose=()=>bridge.removeEventListener('message',handler);
+ $('#browse',el).onclick=()=>bridge.postMessage('folder')
+}
 async function setProject(){
  if(current){toast('当前对话的项目已固定，请新建对话切换项目');return}
  const result=await dialog({title:'项目目录',html:`${input('本机绝对路径','project',project,'D:\\Projects\\demo')}
  ${bridge?'<button class="btn" type="button" id="browse">浏览文件夹</button>':''}<div class="notice">清空路径即可关闭本次会话的全部项目工具。启用项目后，模型能按 Agent 权限读取内容。终端命令具有当前系统账户权限。</div>`,
- setup:el=>{if(bridge){
-  const handler=e=>{$('[name=project]',el).value=e.data};bridge.addEventListener('message',handler);
-  el.onclose=()=>bridge.removeEventListener('message',handler);
-  $('#browse',el).onclick=()=>bridge.postMessage('folder')
- }},save:f=>({path:f.get('project').trim()})});
+ setup:bindFolderPicker,save:f=>({path:f.get('project').trim()})});
  if(result){project=result.path;$('#folderName').textContent=project.split(/[\\/]/).pop()||'选择项目';$('#folderName').parentNode.title=project}
 }

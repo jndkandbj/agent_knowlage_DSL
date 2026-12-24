@@ -67,6 +67,101 @@ class DesktopIntegration(unittest.TestCase):
         data.update(overrides)
         return self.desk.call("save_agent", data)
 
+    def test_shared_mcp_resolves_at_each_turn_and_preserves_custom_servers(self):
+        shared = self.desk.call("save_mcp", dict(name="shared", command="node.exe", args=["a b.js"]))
+        with fake_model(final(), final(), final()) as (cfg, records):
+            agent = self.model_agent(cfg, tools=["mcp"], mcp_ids=[shared["id"]])
+            self.assertEqual([s["name"] for s in agent["mcp"]], ["example"])
+            self.assertEqual(self.desk.state()["mcp_servers"], [shared])
+            with self.assertRaisesRegex(ValueError, "绑定"):
+                self.desk.call("remove", dict(kind="mcp", id=shared["id"]))
+            with self.assertRaisesRegex(ValueError, "重名"):
+                self.desk.call("save_mcp", dict(shared, name="example"))
+            with self.assertRaisesRegex(ValueError, "重复"):
+                self.desk.call("save_agent", dict(agent, mcp=[dict(name="Shared", command="test")]))
+            with self.assertRaises(ValueError):
+                self.desk.call("save_agent", dict(agent, mcp_ids=["missing"]))
+            question = dict(agent_id=agent["id"], project=str(self.project), question="可用服务")
+            for name, enabled in [("shared", True), ("new", False), ("new", True)]:
+                self.desk.call("save_mcp", dict(shared, name=name, enabled=enabled))
+                self.desk.chat(question, Job())
+                schema = records[-1][2]["tools"][0]["function"]["parameters"]
+                self.assertEqual(schema["properties"]["server"]["enum"], ["example"] + ([name] if enabled else []))
+            self.desk.call("save_agent", dict(agent, mcp_ids=[]))
+            self.desk.call("remove", dict(kind="mcp", id=shared["id"]))
+            self.assertEqual(self.desk.state()["mcp_servers"], [])
+
+    def test_project_skill_toggle_and_edit_conflict(self):
+        def skill(op, **kwargs):
+            return self.desk.call("skills", dict(project=str(self.project), name="review", op=op, **kwargs))
+
+        version = skill("save", content="# 审核\n")["version"]
+        target = self.project / ".agents" / "skills" / "review" / "SKILL.md"
+        self.assertEqual(skill("get")["content"], "# 审核\n")
+        with self.assertRaisesRegex(ValueError, "已存在"):
+            skill("save", content="duplicate")
+        target.write_text("由外部编辑器修改", encoding="utf8")
+        for op in ("save", "remove"):
+            with self.assertRaisesRegex(ValueError, "已变更"):
+                skill(op, content="stale", version=version)
+        version = skill("get")["version"]
+        next_version = skill("save", version=version, content="检查项目记录")["version"]
+        guide = ("read_skill", {"name": "review"})
+        with fake_model(action(("list_skills", {}), guide), final(), action(guide), final()) as (cfg, records):
+            agent = self.model_agent(cfg, tools=["skills"])
+            question = dict(agent_id=agent["id"], project=str(self.project), question="读取指南")
+            skill("toggle", version=next_version, enabled=False)
+            self.desk.close()
+            self.desk = Desk(self.home / "data")
+            self.assertFalse(skill("list")["items"][0]["enabled"])
+            self.desk.chat(question, Job())
+            results = [m["content"] for m in records[1][2]["messages"] if m["role"] == "tool"]
+            self.assertNotIn("review", results[0])
+            self.assertIn("未找到", results[1])
+            skill("toggle", version=next_version, enabled=True)
+            self.desk.chat(question, Job())
+            self.assertIn("检查项目记录", records[3][2]["messages"][-1]["content"])
+        sidecar = target.with_name("notes.md")
+        sidecar.write_text("keep")
+        skill("remove", version=next_version)
+        self.assertFalse(target.exists())
+        self.assertEqual(sidecar.read_text(), "keep")
+
+    def test_skill_sources_and_project_boundaries(self):
+        data = dict(project=str(self.project), op="save", name="安全检查", content="示例")
+        for extra in [dict(name="../escape"), dict(name="."), dict(name=r"child\path"), dict(name="CON"),
+                      dict(project="."), dict(source="other"), dict(name=".git"), dict(content=" ")]:
+            with self.assertRaises(ValueError):
+                self.desk.call("skills", dict(data, **extra))
+        for source in (".agents/skills", "skills"):
+            self.desk.call("skills", dict(data, source=source))
+        items = self.desk.call("skills", dict(data, op="list"))["items"]
+        self.assertEqual([i["shadowed"] for i in items], [False, True])
+        self.desk.call("skills", dict(data, op="toggle", enabled=False, version=items[0]["version"]))
+        self.assertFalse(self.desk.call("skills", dict(data, op="list"))["items"][1]["shadowed"])
+
+    def test_skill_management_rejects_linked_directories(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        guide = outside / "SKILL.md"
+        guide.write_text("keep outside", encoding="utf-8")
+        skills = self.project / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        link = skills / "linked"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                self.skipTest("当前设备不允许创建符号链接")
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        data = dict(project=str(self.project), name="linked")
+        self.assertEqual(self.desk.call("skills", dict(data, op="list"))["items"], [])
+        for op in ("get", "save", "remove", "toggle"):
+            with self.subTest(op=op), self.assertRaisesRegex(ValueError, "链接"):
+                self.desk.call("skills", dict(data, op=op, content="replace", enabled=False))
+        self.assertEqual(guide.read_text(encoding="utf-8"), "keep outside")
+
     def test_binding_source_modes_rebind_and_reopen(self):
         other = self.other_base()
         agent = self.desk.call("save_agent", dict(name="发布顾问", model_id="local", kb_ids=[self.kb], modes=MODES))

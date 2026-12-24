@@ -45,12 +45,13 @@ async function api(action,data={}){
 async function refresh(){S=await api('state');if(!lookup(S.agents,chosen))chosen=S.agents[0]?.id||'';drawRail()}
 function drawRail(){
  const nav=[['chat','SquarePen','新对话'],['agents','Bot','Agent 管理'],['knowledge','Library','知识库'],['flows','Workflow','工作流'],['channels','MessagesSquare','消息渠道']];
- const item=([key,icon,label])=>`<button class="navbtn ${view===key&&!(key==='chat'&&current)?'active':''}" data-act="nav" data-id="${key}" title="${label}">${ico(icon,18)}<span>${label}</span>${key==='chat'?'<kbd>Ctrl N</kbd>':''}</button>`;
+ const active=['mcp','skills'].includes(view)?'models':view;
+ const item=([key,icon,label])=>`<button class="navbtn ${active===key&&!(key==='chat'&&current)?'active':''}" data-act="nav" data-id="${key}" title="${label}">${ico(icon,18)}<span>${label}</span>${key==='chat'?'<kbd>Ctrl N</kbd>':''}</button>`;
  rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>Lattice</span>${ib('rail',rail.classList.contains('small')?'PanelLeftOpen':'PanelLeftClose','收起或展开侧栏')}</div>
  <nav>${nav.map(item).join('')}</nav>
  <div class="historyHead">最近对话${ib('search-threads','Search','查找对话')}</div>
  <div class="history">${S.threads.map(t=>`<div class="hitem ${t.id===current&&view==='chat'?'current':''}"><button class="open elide" data-act="thread" data-id="${t.id}" title="${esc(t.agent_name+' · '+t.title)}">${esc(t.title)}</button>${ib('del-thread','Trash2','删除对话',t.id,'danger')}</div>`).join('')||'<div class="hist-empty">对话会保存在本机</div>'}</div>
- <div class="railfoot">${item(['models','Settings2','模型设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.2</small></div></div>`
+ <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.2</small></div></div>`
 }
 function dialog({title,html,ok='保存',save,width=550,setup,style='primary',cancel='取消'}){
  return new Promise(resolve=>{
@@ -84,6 +85,8 @@ async function navigate(next,id=''){
  if(next==='chat')await showChat();
  if(next==='agents')showAgents();
  if(next==='models')showModels();
+ if(next==='mcp')showMcp();
+ if(next==='skills')await showSkills();
  if(next==='flows')await showFlows(id);
  if(next==='knowledge')await showKnowledge(id);
  if(next==='channels')await showChannels(id)
@@ -99,14 +102,18 @@ function showAgents(){
  <div class="agentline">${avatar(a)}<div class="grow"><h3 class="elide">${esc(a.name)}</h3><div class="subline elide">${esc(modelBy(a.model_id).name)}</div></div>${ib('edit-agent','Pencil','编辑 Agent',a.id)}</div>
  <p class="desc">${esc(a.prompt||'通用助手')}</p>
  <div class="tags">${a.kb_ids.map(k=>tag('BookOpen',lookup(S.bases,k)?.name,'mint')).join('')||tag('BookOpen','未绑定知识库')}</div>
- <div class="tags">${a.kb_ids.length?agentModes(a).map(m=>tag('',modeNames[m])).join('')||tag('CircleAlert','请重新选择检索方式'):''}${a.tools.length?tag('Wrench',a.tools.length+' 项工具'):''}</div>
+ <div class="tags">${a.kb_ids.length?agentModes(a).map(m=>tag('',modeNames[m])).join('')||tag('CircleAlert','请重新选择检索方式'):''}${a.mcp_ids?.length?tag('Cable',a.mcp_ids.length+' 个 MCP'):''}${a.skill_ids?.length?tag('BookOpenText',a.skill_ids.length+' 个 Skill'):''}${a.tools.length?tag('Wrench',a.tools.length+' 项工具'):''}</div>
  <div class="cardActions">${btn('ask-agent','MessageSquareText','开始对话','tiny',a.id)}${ib('bind-agent','MessagesSquare','绑定消息渠道',a.id)}<span class="spacer"></span>${ib('copy-name','Copy','复制 Agent 名称',a.id)}${ib('del-agent','Trash2','删除 Agent',a.id,'danger')}</div></article>`).join('')}</div>
  ${S.agents.length?'':empty('Bot','还没有 Agent','先创建一个助手，再绑定你的知识库。')}`)
 }
-async function createAgent(kb='',agent=null){
+async function createAgent(kb='',agent=null,bindMcp=''){
  const chatModels=S.models.filter(m=>m.type==='chat');
  const generativeModels=chatModels.filter(m=>m.id!=='local');
- const a=agent||{name:'',color:'green',model_id:chatModels[1]?.id||'local',kb_ids:kb?[kb]:[],modes:Object.keys(modeNames),follow_modes:true,tools:[],mcp:[]};
+ const a=agent?{...agent}:{name:'',color:'green',model_id:chatModels[1]?.id||'local',kb_ids:kb?[kb]:[],modes:Object.keys(modeNames),follow_modes:true,tools:[],mcp:[],mcp_ids:[],skill_ids:[]};
+ if(bindMcp){
+  a.tools=[...new Set([...a.tools,'mcp'])];
+  a.mcp_ids=[...(a.mcp_ids||[]),bindMcp]
+ }
  const result=await dialog({title:agent?'编辑 Agent':'新建 Agent',width:615,ok:agent?'保存修改':'创建 Agent',
  html:`<div class="splitrow"><div class="grow">${input('名称','name',a.name,'例如：研发问答助手','text',true)}</div><label class="field">标识颜色<select class="input" name="color">${opts(['松绿','琥珀','湖蓝','浅紫'].map((name,i)=>({name,id:['green','amber','blue','violet'][i]})),a.color)}</select></label></div>
  <label class="field">回答模型<select class="input" name="model_id">${opts(chatModels,a.model_id)}</select><div class="row"><small id="modelHint" class="grow"></small><button type="button" class="btn tiny" data-agent-add-model ${generativeModels.length?'hidden':''}>添加模型</button></div></label>
@@ -116,9 +123,26 @@ async function createAgent(kb='',agent=null){
  <div id="agentModes"></div><small id="modeHint"></small></div>
  <div id="toolFields" class="field">项目工具${checks(toolsNames,'tools',a.tools)}
  <small>仅在桌面会话中选择项目后可用。读取的内容会发给模型。写入、命令、Git、MCP 逐次审批。请仅启用可信工具。</small>
- <label class="field" id="mcpConfig">MCP 服务列表（JSON）<textarea class="input code" name="mcp" rows="4" placeholder='[{"name":"示例","command":"node.exe","args":["server.js"]}]'>${a.mcp.length?esc(JSON.stringify(a.mcp,null,2)):''}</textarea><small>参数按明文保存，请勿包含密钥。</small></label></div>`,
+ <div class="field" id="skillConfig">
+  <div class="row">Skill 指南<span class="spacer"></span></div>
+  <div id="skillChoices">${skillChoices(a.skill_ids||[])}</div>
+  <small id="skillHint">Skill 由 Agent 绑定。运行时只加载已勾选且已启用的 Skill。</small>
+ </div>
+ <div class="field" id="mcpConfig">
+ <div class="row">MCP 服务<span class="spacer"></span><button type="button" class="btn tiny" data-agent-add-mcp>${ico('Plus',14)}添加服务</button></div>
+ <div id="mcpChoices">${mcpChoices(a.mcp_ids||[])}</div>
+ <details ${a.mcp.length?'open':''}><summary>此 Agent 的自定义配置（JSON）</summary>
+ <textarea class="input code" name="mcp" aria-label="自定义 MCP 配置" rows="4" placeholder='[{"name":"示例","command":"node.exe","args":["server.js"]}]'>${a.mcp.length?esc(JSON.stringify(a.mcp,null,2)):''}</textarea>
+ <small>仅此 Agent 使用。参数按明文保存，请勿包含密钥。</small></details></div></div>`,
  setup:el=>{
   const follow=$('[name=follow_modes]',el),manual=new Set(a.modes);
+  $('[data-agent-add-mcp]',el).onclick=async()=>{
+   const selected=$$('[name=mcp_ids]:checked',el).map(i=>i.value);
+   try{
+    const added=await mcpEditor();
+    if(added)$('#mcpChoices',el).innerHTML=mcpChoices([...selected,added.id])
+   }catch(e){$('.error-line',el).textContent=e.message}
+  };
   const addModel=$('[data-agent-add-model]',el);
   addModel.onclick=async()=>{
    const before=new Set(S.models.map(m=>m.id));
@@ -131,7 +155,7 @@ async function createAgent(kb='',agent=null){
      select.value=added.id;sync()
      if(view==='agents')showAgents()
     }
-   }catch(e){toast(e.message||'打开模型设置失败')}
+   }catch(e){toast(e.message||'打开模型编辑器失败')}
   };
   const sync=ev=>{
    const ids=$$('[name=kb_ids]:checked',el).map(e=>e.value),available=availableModes(ids);
@@ -148,19 +172,24 @@ async function createAgent(kb='',agent=null){
    const local=$('[name=model_id]',el).value==='local';
    $('#modelHint',el).textContent=local?'本地摘录只返回命中原文，不使用生成模型或角色指令。添加模型后可生成回答。':'将问题、近六轮对话和相关材料发送给选定模型。';
    addModel.hidden=S.models.some(m=>m.type==='chat'&&m.id!=='local') || !local;
-   $('#toolFields',el).hidden=local;$('#mcpConfig',el).hidden=!$('[value=mcp]',el).checked
+    $('#toolFields',el).hidden=local;$('#mcpConfig',el).hidden=!$('[value=mcp]',el).checked
+    $('#skillConfig',el).hidden=!$('[value=skills]',el).checked
   };
   el.addEventListener('change',sync);sync()
+  if(bindMcp)requestAnimationFrame(()=>$('#mcpConfig',el).scrollIntoView({block:'nearest'}))
  },
  save:async f=>{
   let data=Object.fromEntries(f);data.id=a.id;data.kb_ids=f.getAll('kb_ids');data.modes=f.getAll('modes');data.tools=data.model_id==='local'?[]:f.getAll('tools');
   data.follow_modes=f.has('follow_modes');
-  data.mcp=data.tools.includes('mcp')?JSON.parse(data.mcp||'[]'):[];
+  data.mcp_ids=data.tools.includes('mcp')?f.getAll('mcp_ids'):[];
+   data.skill_ids=data.tools.includes('skills')?f.getAll('skill_ids'):[];
+  try{data.mcp=data.tools.includes('mcp')?JSON.parse(data.mcp.trim()||'[]'):[]}
+  catch{throw Error('自定义 MCP 配置的 JSON 格式不正确')}
   return api('save_agent',data)
  }});
  if(result){
   chosen=result.id;await refresh();toast(agent?'Agent 已更新':'Agent 已创建');
-  if(view==='agents')showAgents();else await navigate('chat')
+  if(view==='agents')showAgents();else if(view==='mcp')showMcp();else await navigate('chat')
  }
 }
 window.createAgent=createAgent;

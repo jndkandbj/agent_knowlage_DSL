@@ -1,0 +1,49 @@
+.settingsPage .pageHead{margin-bottom:12px}
+.settingsTabs,.settingsTabs button,.settingsHead,.settingRow,.settingSwitch,.settingUsers,.settingsNote{display:flex;align-items:center}
+.settingsTabs{border-bottom:1px solid var(--line);gap:20px;margin-bottom:25px}
+.settingsTabs button{padding:10px 9px 12px;gap:8px;color:#61716b;border-bottom:2px solid transparent;font-weight:550;margin-bottom:-1px}
+.settingsTabs button:hover,.settingsTabs [aria-current]{color:var(--green)}
+.settingsTabs [aria-current]{border-bottom-color:var(--green)}
+.settingsHead{justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:20px}
+.settingsHead .grow{flex-basis:270px}
+.settingsHead h2{font-weight:620;font-size:18px;margin:0 0 4px}
+.settingsHead p{font-size:13px;color:#61716b;margin:0}
+.settingsHead .row,.settingsFilter,.settingUsers{flex-wrap:wrap}
+.settingsPage .empty{border:1px dashed #d1e0d9;border-radius:14px;padding:54px 18px;font-size:13px;gap:10px}
+.settingsPage .empty>.icon{color:#448870}
+.settingsPage .empty h3{font-size:16px}
+.settingsPage .empty .btn{margin-top:8px}
+.settingsNote{align-items:flex-start;gap:7px;margin-top:18px;color:#61716b;font-size:12px;line-height:1.7}
+.settingsNote svg{margin-top:2px}
+.settingsFilter{justify-content:space-between;margin-bottom:14px}
+.settingsFilter .modelSearch{max-width:330px}
+.settingsFilter .modelSearch input{min-width:0}
+.settingsRows:has(.settingRow){border:1px solid var(--line);border-radius:14px}
+.settingRow{gap:15px;padding:17px 19px}
+.settingRow+.settingRow{border-top:1px solid var(--line)}
+.settingRow strong,.settingPath,.settingUsers .btn{overflow-wrap:anywhere}
+.settingDetail{color:#60716a;font-size:12px;margin-top:3px;font-family:Consolas,"Microsoft YaHei UI",monospace}
+.settingUsers{color:var(--muted);font-size:12px;gap:5px;margin-top:8px}
+.settingUsers .btn{background:var(--light);font-weight:400;min-height:24px;padding:2px 6px;white-space:normal;text-align:left}
+.settingSwitch{gap:7px;color:var(--muted);margin-right:10px;font-size:12px;min-height:32px}
+.settingSwitch span{width:32px;height:18px;border-radius:12px;background:#b5c2bd;padding:3px}
+.settingSwitch span:before{content:"";display:block;width:12px;height:12px;background:white;border-radius:50%;transition:transform .16s}
+.settingSwitch[aria-checked=true]{color:var(--green)}
+.settingSwitch[aria-checked=true] span{background:var(--green)}
+.settingSwitch[aria-checked=true] span:before{transform:translateX(14px)}
+.skillProject{padding:10px 12px;border-radius:10px;background:var(--light);color:#50655c;font-size:13px;margin-bottom:18px}
+.skillPreview{min-height:220px;border:1px solid var(--line);padding:15px;border-radius:8px;max-height:45vh;overflow:auto}
+#mcpConfig{gap:10px;border-top:1px solid var(--line);padding-top:12px}
+#mcpConfig summary{font-weight:400;cursor:pointer;color:#62736c;margin-bottom:5px}
+@media(max-width:700px){
+ .settingsPage{padding:20px 14px}
+ .settingsTabs{gap:12px}
+ .settingsTabs button{padding-inline:4px;gap:5px}
+ .settingRow{flex-wrap:wrap;gap:10px;padding:13px}
+ .settingRow .settingActions{width:100%;gap:6px}
+ .settingSwitch{margin-right:auto}
+ .settingsHead .row{gap:6px}
+ .settingsHead .btn{padding-inline:9px}
+ .settingsPage .modelSearch{min-width:0;flex-basis:160px}
+ .settingsPage .modelSearch input{min-width:0}
+}

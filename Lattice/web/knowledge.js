@@ -268,7 +268,7 @@
     const models = S.models.filter(m=>m.type===type);
     const label = type==='asr' ? '语音识别（ASR）' : '视觉理解（VLLM）';
     const kind = type==='asr' ? '音频' : '图片';
-    if (!models.length) throw new Error(`请先在「模型设置」中添加${label}模型，再导入${kind}。`);
+    if (!models.length) throw new Error(`请先在「设置 → 模型」中添加${label}模型，再导入${kind}。`);
     return new Promise(resolve=>{
       const d = modal(`导入${kind}`,`<p class="kb-mode-title">${e(file.name)}</p>
         <label>${label}模型<select name="media_model" required>${models.map(m=>

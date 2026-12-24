@@ -8,6 +8,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import engine
+import project_skills
 import workflow
 from importer import extract
 from knowledge import Knowledge
@@ -47,6 +48,15 @@ def options(d, key, allowed):
     if not isinstance(values, list) or any(not isinstance(v, str) or v not in allowed for v in values):
         raise ValueError("设置无效或选择项已删除，请重新选择")
     return list(dict.fromkeys(values))
+
+
+def mcp_config(server):
+    if not isinstance(server, dict):
+        raise ValueError("请检查 MCP 服务配置")
+    args = server.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) and "\0" not in a for a in args):
+        raise ValueError("MCP 参数必须为字符串数组")
+    return dict(name=field(server, "name"), command=field(server, "command", 1024), args=args)
 
 
 def flow_fields(item):
@@ -184,7 +194,8 @@ class Desk:
         self.kb.close()
 
     def state(self):
-        return dict(agents=self.db.all("agent"), bases=self.kb.list_bases(),
+        skills = project_skills.manage(self.db, {"op": "list"})["items"]
+        return dict(agents=self.db.all("agent"), mcp_servers=self.db.all("mcp"), skills=skills, bases=self.kb.list_bases(),
                     threads=[t for t in self.db.all("thread") if not t.get("external")][:200],
                     flows=[dict(flow_fields(item), agent_refs=list(workflow.agent_refs(item["script"])))
                            for item in self.db.flows()], data_dir=str(self.home),
@@ -199,6 +210,23 @@ class Desk:
                for other in self.db.all(kind)):
             raise ValueError("这个名称已经在使用")
         return {"name": name, "id": ident or uid()}
+
+    def save_mcp(self, d):
+        item = self.unique("mcp", d)
+        config = mcp_config(d)
+        enabled = d.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("请检查 MCP 启用状态")
+        if any(item["id"] in a.get("mcp_ids", []) and
+               any(s["name"].casefold() == item["name"].casefold() for s in a["mcp"])
+               for a in self.db.all("agent")):
+            raise ValueError("这个名称与已绑定 Agent 的自定义 MCP 服务重名")
+        return self.db.put("mcp", dict(item, **config, enabled=enabled))
+
+    def agent_servers(self, agent):
+        # Resolve shared services at turn start so edits and toggles reach every binding.
+        shared = [self.db.get("mcp", ident) for ident in agent.get("mcp_ids", [])]
+        return agent["mcp"] + [mcp_config(server) for server in shared if server["enabled"]]
 
     def save_agent(self, d):
         item = self.unique("agent", d)
@@ -216,24 +244,40 @@ class Desk:
         if model_id == "local" and tools:
             raise ValueError("本地摘录不能调用项目工具，请先选择对话模型")
         servers = d.get("mcp", []) if "mcp" in tools else []
-        if not isinstance(servers, list) or len(servers) > 20:
+        if not isinstance(servers, list):
             raise ValueError("MCP 配置须为数组")
-        mcp = []
-        for s in servers:
-            if not isinstance(s, dict) or not isinstance(s.get("args", []), list) or not all(
-                    isinstance(a, str) for a in s.get("args", [])):
-                raise ValueError("MCP 参数必须为字符串数组")
-            mcp.append(dict(name=field(s, "name"), command=field(s, "command", 1024), args=s.get("args", [])))
-        if "mcp" in tools and not mcp:
-            raise ValueError("请填写 MCP 服务配置")
-        item.update(kb_ids=ids, modes=modes, follow_modes=follow, tools=tools, mcp=mcp, prompt=field(d, "prompt", 12000, True),
+        shared = {s["id"]: s for s in self.db.all("mcp")} if "mcp" in tools else {}
+        mcp_ids = options(d, "mcp_ids", shared) if "mcp" in tools else []
+        # New callers send ``skill_ids`` explicitly. Older callers only grant
+        # the Skills tool and rely on the project-scoped compatibility path.
+        # Keep that distinction so existing Agents continue to work while all
+        # newly created Agents use explicit global bindings.
+        skill_binding_provided = "skill_ids" in d
+        available_skills = {s["id"]: s for s in self.db.all("skill")} if "skills" in tools else {}
+        skill_ids = options(d, "skill_ids", available_skills) if "skills" in tools and skill_binding_provided else []
+        if len(servers) + len(mcp_ids) > 20:
+            raise ValueError("每个 Agent 最多可绑定 20 个 MCP 服务")
+        mcp = [mcp_config(s) for s in servers]
+        names = [s["name"].casefold() for s in mcp + [shared[i] for i in mcp_ids]]
+        if len(names) != len(set(names)):
+            raise ValueError("MCP 服务名称不能重复")
+        if "mcp" in tools and not names:
+            raise ValueError("请选择或添加 MCP 服务")
+        item.update(kb_ids=ids, modes=modes, follow_modes=follow, tools=tools, mcp=mcp, mcp_ids=mcp_ids,
+                    prompt=field(d, "prompt", 12000, True),
                     model_id=model_id, color=d.get("color") if d.get("color") in
                     ("green", "amber", "blue", "violet") else "green", revision=uid())
+        if skill_binding_provided:
+            item["skill_ids"] = skill_ids
         return self.db.put("agent", item)
 
     def remove(self, kind, ident):
-        if kind not in ("model", "agent", "flow", "run", "thread"):
+        if kind not in ("model", "agent", "flow", "run", "thread", "mcp", "skill"):
             raise ValueError("无效的删除类型")
+        if kind == "mcp" and any(ident in a.get("mcp_ids", []) for a in self.db.all("agent")):
+            raise ValueError("仍有 Agent 绑定此 MCP 服务，请先解除绑定或停用服务")
+        if kind == "skill" and any(ident in a.get("skill_ids", []) for a in self.db.all("agent")):
+            raise ValueError("仍有 Agent 绑定此 Skill，请先解除绑定或停用 Skill")
         if kind == "model" and any(a["model_id"] == ident for a in self.db.all("agent")):
             raise ValueError("仍有 Agent 使用此模型，请先更改绑定")
         if kind == "model" and ident in (self.catalog.active("embedding"), self.catalog.active("rerank")):
@@ -317,8 +361,23 @@ class Desk:
         messages.append({"role": "user", "content": context + q})
         cfg = dict(model, api_key=secret(model.get("key", ""), True))
         allow_tools = local and bool(project)
-        answer = engine.run(cfg, messages, project=project, tools=agent["tools"] if allow_tools else [],
-                            mcp=agent["mcp"] if allow_tools else [], emit=job.emit, approve=job.approve,
+        tools = agent["tools"] if allow_tools else []
+        if "skills" in tools:
+            if "skill_ids" in agent:
+                skill_data = project_skills.load_for_agent(self.db, agent.get("skill_ids", []))
+                disabled_skills = ()
+            else:
+                # Legacy Agents without an explicit binding keep the old project
+                # discovery behavior. New Agents always carry ``skill_ids``.
+                skill_data = None
+                disabled_skills = project_skills.disabled_files(self.db, engine.project_root(project))
+        else:
+            # Legacy Agents without an explicit binding keep the old project
+            skill_data = None
+            disabled_skills = ()
+        answer = engine.run(cfg, messages, project=project, tools=tools, skill_data=skill_data,
+                            disabled_skills=disabled_skills,
+                            mcp=self.agent_servers(agent) if "mcp" in tools else [], emit=job.emit, approve=job.approve,
                             cancelled=lambda: job.stop.is_set() or workflow.stopped())
         return answer, hits
 
@@ -493,6 +552,10 @@ class Desk:
                 return self.catalog.set_active(d)
             if action == "save_agent":
                 return self.save_agent(d)
+            if action == "save_mcp":
+                return self.save_mcp(d)
+            if action == "skills":
+                return project_skills.manage(self.db, d)
             if action == "save_flow":
                 return self.save_flow(d)
             if action == "organize_flows":

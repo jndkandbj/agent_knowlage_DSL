@@ -61,7 +61,7 @@ function showModels(){
   return `<button type="button" data-category="${key}" aria-pressed="${key===modelCategory}">${label}<span>${n}</span></button>`
  }).join('');
  const canDiscover=S.models.some(m=>m.id!=='local'&&m.provider==='openai');
- page('模型设置','按用途管理模型。API 密钥由当前 Windows 账户加密保存。',`<div class="row">${canDiscover?btn('discover-models','List','获取模型列表',''):''}${btn('new-model','Plus','添加模型','primary')}</div>`,
+ settingsPage('模型','API 密钥由当前 Windows 账户加密保存。',`<div class="row">${canDiscover?btn('discover-models','List','获取模型列表',''):''}${btn('new-model','Plus','添加模型','primary')}</div>`,
  `<div class="modelBar">
  <div class="modelTabs" role="group" aria-label="按模型分类筛选">${tabs}</div>
  <label class="modelSearch">${ico('Search',16)}<input id="modelSearch" type="search" aria-label="搜索模型" value="${esc(modelFilter)}" placeholder="搜索模型或服务商"></label>
@@ -132,7 +132,7 @@ const shareNote={
 async function toggleModel(id){
  const m=id?lookup(S.models,id):{type:'embedding',name:'环境变量中的向量服务'};
  const on=!id||activeModel(m),kind=categories[m.type].name;
- const hint=on?(id?'停用后将保留模型配置和密钥，仍可再次启用。':'停用后将忽略环境变量。请在模型设置中添加服务后再启用。'):
+ const hint=on?(id?'停用后将保留模型配置和密钥，仍可再次启用。':'停用后将忽略环境变量。请在「设置 → 模型」中添加服务后再启用。'):
   `此设置将应用到所有知识库，包括本地摘录、工作流和渠道问答，同类已启用模型将被替换。${shareNote[m.type]}`;
  const yes=await dialog({title:(on?'停用':'启用')+kind+'模型',width:484,ok:on?'确认停用':'确认启用',
   html:`<strong>${esc(m.name)}</strong>${m.url?`<code class="modelAddress">${esc(m.url)}</code>`:''}<div class="notice ${on?'':'warn'}">${esc(hint)}</div>`});
