@@ -325,20 +325,31 @@ class Desk:
     def chat(self, d, job, sender=""):
         q = field(d, "question", 32768)
         agent = self.db.get("agent", d.get("agent_id"))
-        model, revision = self.describe(agent)
         project = "" if sender else field(d, "project", 4096, True)
         thread_id = d.get("thread_id")
         if sender:
+            _, revision = self.describe(agent)
             thread_id = hashlib.sha256(dump([sender, agent["id"], revision]).encode()).hexdigest()
-        if thread_id and (not sender or self.db.get("thread", thread_id, True)):
-            thread = self.db.get("thread", thread_id)
+        thread = self.db.get("thread", thread_id, bool(sender)) if thread_id else None
+        if thread:
+            # A conversation keeps the model selected when it was created. The
+            # request cannot silently change the model for existing context.
+            model_id = thread.get("model_id", agent["model_id"])
+        else:
+            model_id = agent["model_id"] if sender else d.get("model_id", agent["model_id"])
+        model = self.catalog.get(model_id, "chat")
+        if model_id == "local" and (not agent["kb_ids"] or agent["tools"]):
+            raise ValueError("本地摘录需要绑定知识库且关闭项目工具，请选择其他对话模型")
+        revision = agent["revision"] + model.get("revision", "")
+        if thread:
             if (thread["agent_id"] != agent["id"] or thread["revision"] != revision or
                     thread["project"] != project or bool(sender) != thread["external"]):
                 raise ValueError("Agent、模型或项目已修改，请新建对话以隔离旧上下文")
             history = self.db.messages(thread_id, 12)
         else:
             thread = {"id": thread_id or uid(), "agent_id": agent["id"], "agent_name": agent["name"],
-                      "title": q[:48], "external": bool(sender), "revision": revision, "project": project}
+                      "title": q[:48], "external": bool(sender), "revision": revision,
+                      "model_id": model_id, "project": project}
             history = []
         answer, hits = self.complete(agent, model, q, job, history, project, local=not sender)
         if job.stop.is_set():
@@ -440,6 +451,10 @@ class Desk:
             return self.state()
         if action == "test_model":
             return self.catalog.test(d)
+        if action == "discover_models":
+            return {"models": self.catalog.discover(d.get("id"))}
+        if action == "import_models":
+            return self.catalog.import_models(d.get("id"), d.get("model_ids"), d.get("type"))
         if action == "kb":
             if d.get("fn") == "delete_base":
                 with self.lock:

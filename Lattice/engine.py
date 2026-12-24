@@ -21,6 +21,9 @@ import tempfile
 import threading
 import time
 from urllib import error, parse, request
+from http.client import HTTPException
+
+from model_http import USER_AGENT, http_error
 
 
 _ENDPOINTS = {
@@ -89,7 +92,8 @@ def _endpoint(config):
             local = ipaddress.ip_address(host).is_loopback
         if parsed.scheme != "http" or not local:
             raise ValueError("远程模型地址必须使用 HTTPS，本机模型可用 http://127.0.0.1")
-    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json",
+               "User-Agent": USER_AGENT}
     if provider == "gemini":
         if not parsed.path:
             url += "/v1beta"
@@ -143,7 +147,7 @@ def _events(response):
             return
 
 
-def _stream(url, headers, body, cancelled):
+def _stream(url, headers, body, cancelled, key):
     """Keep cancellation responsive even while a remote endpoint is silent."""
     channel = queue.Queue(maxsize=64)
     stopped = threading.Event()
@@ -173,14 +177,17 @@ def _stream(url, headers, body, cancelled):
                         return
             push(None)
         except error.HTTPError as exc:
-            exc.close()
-            hint = {401: "请检查密钥", 403: "访问被拒绝", 404: "请检查基础地址及模型",
-                    429: "请检查额度或稍后重试", 400: "请检查模型、上下文长度及工具兼容性"}.get(exc.code, "请检查服务配置")
-            push(RuntimeError(f"模型服务 HTTP {exc.code}，{hint}"))
+            try:
+                raw = exc.read(8193)
+            except (OSError, HTTPException, ValueError):
+                raw = b""
+            finally:
+                exc.close()
+            push(http_error(exc.code, raw, key))
         except (ValueError, TypeError, UnicodeError):
             push(RuntimeError("模型服务返回了无效或过大的数据，请检查所选协议"))
         except Exception:
-            # Never include remote response bodies, headers or URL parameters.
+            # Unexpected transport exceptions may contain credentials or URL parameters.
             push(RuntimeError("连接模型服务失败或超时，请检查服务地址、网络和证书"))
 
     thread = threading.Thread(target=worker, daemon=True, name="model-http")
@@ -854,7 +861,7 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
 
         body = _payload(provider, model, system, turns, list(schemas.values()))
         try:
-            with contextlib.closing(_stream(url, headers, body, cancelled)) as events:
+            with contextlib.closing(_stream(url, headers, body, cancelled, key)) as events:
                 reply, calls = adapter(events, show)
         except (TypeError, AttributeError, KeyError, IndexError, ValueError):
             raise RuntimeError("模型响应格式与所选协议不符") from None

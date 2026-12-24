@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -21,6 +22,9 @@ from array import array
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+from http.client import HTTPException
+
+from model_http import USER_AGENT, http_error
 
 
 # These values are persisted. An indexed bit means the document was processed
@@ -285,7 +289,7 @@ class _Embedder:
         if not self.identity:
             return [None] * len(texts)
         vectors = []
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         if self.key:
             headers["Authorization"] = "Bearer " + self.key
         opener = urllib.request.build_opener(_NoRedirect())
@@ -302,6 +306,14 @@ class _Embedder:
                 vectors.extend(_unit(indexed[i]) for i in range(len(batch)))
             if len({len(v) for v in vectors}) > 1:
                 raise ValueError("维度不一致")
+        except urllib.error.HTTPError as exc:
+            try:
+                raw = exc.read(8193)
+            except (OSError, HTTPException, ValueError):
+                raw = b""
+            finally:
+                exc.close()
+            raise ValueError(str(http_error(exc.code, raw, self.key))) from None
         except (OSError, KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError("向量服务调用失败，请检查模型、接口地址、密钥或响应格式") from exc
         return vectors

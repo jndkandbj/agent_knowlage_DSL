@@ -22,6 +22,7 @@
 }
 .ch-heading,.ch-row,.ch-address {justify-content:space-between}
 .ch-view .ch-heading p {margin-top:6px}
+.ch-intent {margin-top:18px;padding:10px 14px;border:1px solid #cfe5d9;border-radius:10px;background:#f4faf7;color:#356b55;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
 .ch-live,.ch-state {
   padding:4px 10px;border-radius:20px;background:var(--ch-wash);color:var(--muted);
   font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums;

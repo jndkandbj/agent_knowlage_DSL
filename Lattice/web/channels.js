@@ -12,7 +12,7 @@
   const button = (act, icon, label, cls = '', disabled = false) =>
     `<button type="button" data-ch-act="${act}" class="ch-btn ${cls}" ${disabled?'disabled':''}>${icon ? ico(icon,15) : ''}${label}</button>`;
 
-  window.showChannels = async () => {
+  window.showChannels = async (prefill = {}) => {
     const main = document.getElementById('main');
     const root = document.createElement("section");
     root.className = 'ch-view';
@@ -20,6 +20,7 @@
         <h1>消息渠道</h1>
         <p>让指定的 Agent 或 Python 工作流在微信、飞书中处理私聊消息。</p>
       </div><span class="ch-live"></span></div>
+      <div class="ch-intent" hidden></div>
       <div class="ch-picker" role="group" aria-label="选择消息渠道"></div>
       <div class="ch-config">正在读取渠道设置…</div>
       <section class="ch-history"><div class="ch-row"><h2>渠道日志</h2>
@@ -27,6 +28,16 @@
     main.replaceChildren(root);
     const find = s => root.querySelector(s);
     let state, kind = "ilink", timer, epoch = 0, busy = false, dirty = false;
+    const prefillKinds = new Set();
+    const preferred = ['agent','flow'].includes(prefill?.target_type) &&
+      typeof prefill?.[prefill.target_type+'_id'] === 'string'
+      ? {type:prefill.target_type,id:prefill[prefill.target_type+'_id']} : null;
+    const preferredItem = preferred && lookup(preferred.type==='agent'?S.agents:S.flows,preferred.id);
+    if (preferred && preferredItem) {
+      const intent=find('.ch-intent');
+      intent.hidden=false;
+      intent.textContent=`正在为「${preferredItem.name}」设置消息渠道。选择一个平台并保存后，该平台将绑定此对象。已有平台凭据会保留。`;
+    }
     unsaved = () => root.isConnected && dirty;
     const current = () => state.items[kind];
     const scanning = () => kind === "ilink" && ["loading","wait","scaned"].includes(state?.stage);
@@ -83,7 +94,20 @@
 
     function form() {
       const row = current(), p = providers[kind], link = kind === "ilink";
-      const target = row.saved ? (row.target_type || 'agent') : (!S.agents.length && S.flows.length ? 'flow' : 'agent');
+      const locked = row.running || scanning();
+      const intent = find('.ch-intent');
+      if (preferred && preferredItem) {
+        intent.hidden = false;
+        intent.textContent = row.running
+          ? `该平台正在运行，绑定设置已锁定。请先停止渠道，再为「${preferredItem.name}」设置绑定。`
+          : scanning()
+            ? `该平台正在等待微信扫码，绑定设置已锁定。请先取消扫码，再为「${preferredItem.name}」设置绑定。`
+            : `正在为「${preferredItem.name}」设置消息渠道。选择一个平台并保存后，该平台将绑定此对象。已有平台凭据会保留。`;
+      }
+      const usePrefill = preferred && preferredItem && !prefillKinds.has(kind) && !locked;
+      const target = usePrefill ? preferred.type : row.saved ? (row.target_type || 'agent') : (!S.agents.length && S.flows.length ? 'flow' : 'agent');
+      const agentId = usePrefill && preferred.type === 'agent' ? preferred.id : row.agent_id;
+      const flowId = usePrefill && preferred.type === 'flow' ? preferred.id : row.flow_id;
       const flowList = [...S.flows].sort((a,b) => Number(a.archived)-Number(b.archived)
         || flowCompare(a.folder,b.folder) || flowCompare(a.name,b.name)).map(f => ({
           id:f.id, name:`${f.archived?'[已归档] ':''}${f.name}${f.folder?' · '+f.folder:''}`
@@ -104,9 +128,9 @@
         </div>
         <div class="ch-bind">
           <label data-ch-field="agent">绑定智能体<select name="agent_id" required>
-            <option value="">${S.agents.length ? '选择一个智能体' : '请先在 Agent 管理中创建智能体'}</option>${opts(S.agents,row.agent_id)}</select></label>
+            <option value="">${S.agents.length ? '选择一个智能体' : '请先在 Agent 管理中创建智能体'}</option>${opts(S.agents,agentId)}</select></label>
           <label data-ch-field="flow">绑定工作流<select name="flow_id" required>
-            <option value="">${flowList.length ? '选择一个工作流' : '请先在工作流页面创建工作流'}</option>${opts(flowList,row.flow_id)}</select></label>
+            <option value="">${flowList.length ? '选择一个工作流' : '请先在工作流页面创建工作流'}</option>${opts(flowList,flowId)}</select></label>
           <label>允许发送消息的用户${link?'（选填）':''}${row.allowed.length?' · 已保存 '+row.allowed.length+' 人':''}
             <textarea name="allowed" rows="${Math.max(1, Math.min(6,row.allowed.length))}" ${link?'':'required'} placeholder="可用逗号或换行分隔多个 ID">${escapes(row.allowed.join("\n"))}</textarea></label>
           <p class="ch-kbs"></p><p>${allowed}</p>
@@ -124,6 +148,7 @@
             : row.saved&&!scanning() ? button('start','Play','启动渠道','ch-primary',link&&!row.authorized) : ''}
         </div></form>`;
       dirty = false;
+      if (usePrefill) prefillKinds.add(kind);
       if (row.running || scanning()) {
         find('fieldset').querySelectorAll('input,select,textarea').forEach(node=>node.disabled=true);
       }

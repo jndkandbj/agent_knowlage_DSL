@@ -117,6 +117,7 @@ class EngineTest(unittest.TestCase):
         path, headers, body = records[0]
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
+        self.assertEqual(headers["User-Agent"], "Lattice/0.2")
         self.assertNotIn("tools", body)
         self.assertEqual(body["messages"], history)
 
@@ -188,6 +189,14 @@ class EngineTest(unittest.TestCase):
                     "file:///demo", "https://bad port/v1", "http://127.0.0.1.invalid"):
             with self.assertRaises(ValueError):
                 engine.run({"url": url, "model": "test"}, MESSAGE)
+
+    def test_model_error_explains_disabled_key_and_redacts_details(self):
+        payload = {"error": {"code": "API_KEY_DISABLED", "message": "disabled " + TOKEN}}
+        with fake_model(response(payload, 401)) as (cfg, records):
+            with self.assertRaisesRegex(RuntimeError, "密钥已停用") as caught:
+                engine.run(cfg, MESSAGE)
+            self.assertIn("API_KEY_DISABLED", str(caught.exception))
+            self.assertNotIn(TOKEN, str(caught.exception))
 
     def test_partial_stream_cannot_launch_actions(self):
         call = {"function": {"name": "write_file", "arguments": '{"path":"x","content":"X"}'}}

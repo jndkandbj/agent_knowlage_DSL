@@ -115,6 +115,22 @@ class DesktopIntegration(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "使用"):
                 self.desk.call("remove", dict(kind="model", id=agent["model_id"]))
 
+    def test_new_chat_model_is_selected_once_and_pinned_to_thread(self):
+        with fake_model(final("第一轮"), final("第二轮"), final("第三轮")) as (cfg, records):
+            agent = self.model_agent(cfg, tools=[], mcp=[])
+            alternate = self.desk.call("save_model", dict(cfg, name="备用对话模型", model="second-model"))
+            first = self.desk.chat({"agent_id": agent["id"], "model_id": alternate["id"],
+                                    "question": "用备用模型开始"}, Job())
+            self.assertEqual(self.desk.db.get("thread", first["thread_id"])["model_id"], alternate["id"])
+            second = self.desk.chat({"agent_id": agent["id"], "model_id": agent["model_id"],
+                                     "thread_id": first["thread_id"], "question": "继续原模型"}, Job())
+            self.assertEqual(second["thread_id"], first["thread_id"])
+            self.assertEqual([record[2]["model"] for record in records], ["second-model", "second-model"])
+            self.desk.chat({"agent_id": agent["id"], "model_id": agent["model_id"],
+                            "thread_id": first["thread_id"], "question": "请求切回 Agent 模型"}, Job())
+            self.assertEqual([record[2]["model"] for record in records],
+                             ["second-model", "second-model", "second-model"])
+
     @unittest.skipUnless(os.name == "nt", "DPAPI is a Windows feature")
     def test_embedding_settings_roundtrip_and_removal(self):
         config = dict(enabled=True, url="https://example.invalid/v1", model="demo-embed")

@@ -34,9 +34,16 @@
 .modelForm .wide{grid-column:1/-1}
 .modelForm .field{min-width:0}
 .modelForm .notice{padding:9px 12px;font-size:12px}
+.discoveredModels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;max-height:310px;overflow-y:auto;margin-top:5px}
+.discoveredModel{display:flex;align-items:center;gap:9px;min-width:0;border:1px solid var(--line);border-radius:8px;padding:8px 10px;cursor:pointer}
+.discoveredModel:hover{background:var(--light)}
+.discoveredModel span{display:grid;min-width:0;gap:2px}
+.discoveredModel strong,.discoveredModel small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.discoveredModel strong{font-size:12px}.discoveredModel small{color:var(--muted);font-size:11px}
 .modelForm [name=provider]:has(option:only-child){color:#66716e;background:var(--light);appearance:none;pointer-events:none}
 #probeResult{overflow-wrap:anywhere}
 #probeResult.success{color:var(--green)}
 #probeResult.failed{color:#af432f}
 @media(max-width:1220px){.modelTabs button{padding:7px}.modelSearch{max-width:none}}
 @media(max-height:790px){.modelForm{gap:10px}.modelForm .input{padding:7px 10px}.modelForm .field{gap:4px}}
+@media(max-width:600px){.discoveredModels{grid-template-columns:1fr}}

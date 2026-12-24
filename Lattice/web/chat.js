@@ -1,5 +1,9 @@
 'use strict';
-let messages=[];
+let messages=[],chatModelChoice='',chatModelAgent='',chatWasThread=false;
+function chatModelTip(model,retrieval){
+ return retrieval?`已启用${retrieval}服务，检索时可能发送问题或片段。<button data-act="nav" data-id="models">查看设置</button>`:
+  model.id==='local'?'本地摘录仅展示相关原文。<button data-act="nav" data-id="models">配置模型</button> 后可生成回答。':esc(model.model)+' · 请核对重要信息和引用来源。'
+}
 function showRefs(hits){
  if(!hits?.length)return '';
  return `<details class="refs"><summary>${ico('BookOpen',15)} 检索来源 · ${hits.length} 条 ${ico('ChevronDown',14)}</summary>
@@ -40,10 +44,14 @@ async function showChat(newAnswer=false){
  const a=lookup(S.agents,chosen);
  if(!a&&!t){page('新对话','选择一个专用助手开始提问。','',empty('Bot','还没有 Agent','先为助手选择模型和知识库。',btn('new-agent','Plus','新建 Agent','primary')));return}
  const agent=a||{name:t.agent_name,kb_ids:[],tools:[],modes:[],color:'blue'};
- const model=modelBy(agent.model_id);
+ const chatModels=S.models.filter(m=>m.type==='chat');
+ const allowed=m=>m.id!=='local'||(agent.kb_ids.length>0&&!agent.tools.length);
+ if(!t&&(chatWasThread||chatModelAgent!==chosen||!chatModels.some(m=>m.id===chatModelChoice&&allowed(m))))chatModelChoice=agent.model_id;
+ chatModelAgent=chosen;chatWasThread=Boolean(t);
+ const model=modelBy(t?.model_id||chatModelChoice||agent.model_id);
  const methods=agentModes(agent);
  const retrieval=agent.kb_ids.length&&[S.embeddings&&methods.includes('rag')?'向量':'',S.reranker?'重排序':''].filter(Boolean).join('、');
- const archive=t&&(!a||t.revision!==a.revision+(model.revision||''));
+ const archive=t&&(!a||!lookup(S.models,t.model_id||agent.model_id)||t.revision!==a.revision+(model.revision||''));
  const names=agent.kb_ids.map(k=>lookup(S.bases,k)?.name);
  const demo=names.includes('星桥 · 项目手册（示例）');
  const newTitle=agent.kb_ids.length?'想了解资料里的什么内容？':'今天想完成什么任务？';
@@ -54,7 +62,7 @@ async function showChat(newAnswer=false){
  <div class="chat-body ${t?'':'fresh'}"><div class="chat-scroll"><div id="chatLog" class="chat-width"></div></div>
  ${t?'':`<section class="welcome chat-width"><div class="welcomeIcon">${ico(agent.kb_ids.length?'BookOpenText':'Sparkles',32)}</div>
  <h1>${newTitle}</h1>
- <div class="boundlist">${knowledge||`<span class="muted">${esc(agent.name)} · ${esc(model.name)}</span>`}</div></section>`}
+<div class="boundlist">${knowledge?`${knowledge}<span class="chat-model-summary">${ico('Cpu',14)}<span id="chatModelSummary">${esc(model.name)}</span></span>`:`<span class="muted">${esc(agent.name)} · <span id="chatModelSummary">${esc(model.name)}</span></span>`}</div></section>`}
  ${archive?'<div class="notice chat-width">此对话的 Agent 或模型配置已变更。历史内容仍可查看，请新建对话继续。</div>':`
  <div class="dock chat-width">
  <form id="chatForm">
@@ -62,21 +70,32 @@ async function showChat(newAnswer=false){
  <div class="composeTools">
  <button type="button" class="minor-action" data-act="pick-agent">${ico('Bot',16)}<span class="elide">${esc(agent.name)}</span>${ico('ChevronDown',14)}</button>
  ${agent.tools.length?`<button type="button" data-act="project" class="minor-action" title="${esc(project)}">${ico('FolderOpen',16)}<span id="folderName" class="elide">${esc(project.split(/[\\/]/).pop()||'选择项目')}</span></button>`:''}
- <span class="spacer"></span><button type="button" data-act="model-info" class="minor-action">${ico('Cpu',15)}<span class="elide">${esc(model.name)}</span></button>
+ <span class="spacer"></span>${t?`<button type="button" data-act="model-info" class="minor-action" title="此对话固定使用 ${esc(model.name)}，新建对话可选择其他模型">${ico('Cpu',15)}<span class="elide">${esc(model.name)}</span>${ico('LockKeyhole',12)}</button>`:
+ `<label class="minor-action chatModelPick" title="选择本次新对话使用的模型">${ico('Cpu',15)}<select id="chatModel" aria-label="新对话模型">${chatModels.map(m=>`<option value="${esc(m.id)}" ${model.id===m.id?'selected':''} ${allowed(m)?'':'disabled'}>${esc(m.name)}${allowed(m)?'':'（需绑定知识库且关闭项目工具）'}</option>`).join('')}</select></label>`}
  <button type="submit" id="send" aria-label="发送" title="发送">${ico('ArrowUp',21)}</button>
  <button type="button" id="stop" data-act="cancel" title="停止" hidden>${ico('Square',16)}</button></div></form>
  ${t?`<div class="boundlist footBinds">${knowledge}</div>`:
  `<div class="sugg">${suggestions.map(s=>`<button type="button" data-act="suggest">${esc(s)}${ico('ArrowUpRight',14)}</button>`).join('')}</div>`}
- <div class="chat-tip">${retrieval?`已启用${retrieval}服务，检索时可能发送问题或片段。<button data-act="nav" data-id="models">查看设置</button>`:
- model.id==='local'?'本地摘录仅展示相关原文。<button data-act="nav" data-id="models">配置模型</button> 后可生成回答。':esc(model.model)+' · 请核对重要信息和引用来源。'}</div></div>`}</div>`;
+ <div class="chat-tip">${chatModelTip(model,retrieval)}</div></div>`}</div>`;
  messages=history;
  if(t)renderMessages(agent,newAnswer);
  const q=$('#question');if(!q)return;
+ const modelSelect=$('#chatModel');
+ if(modelSelect)modelSelect.onchange=()=>{
+  if(busy){modelSelect.value=chatModelChoice;return}
+  chatModelChoice=modelSelect.value;
+  const selected=modelBy(chatModelChoice);
+  $('.chat-tip').innerHTML=chatModelTip(selected,retrieval);
+  const summary=$('#chatModelSummary');if(summary)summary.textContent=selected.name;
+  modelSelect.title=selected.name+' · '+selected.model
+ };
  q.oninput=()=>{q.style.height='auto';q.style.height=Math.min(192,Math.max(68,q.scrollHeight))+'px'};
  q.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!busy)$('#chatForm').requestSubmit()}};
  $('#chatForm').onsubmit=async e=>{
   e.preventDefault();const question=q.value.trim();if(!question||busy)return;
-  const data={agent_id:chosen,question,thread_id:current,project};
+ const data={agent_id:chosen,question,thread_id:current,project,model_id:chatModelChoice};
+  if(!current)data.model_id=chatModelChoice;
+  if(modelSelect)modelSelect.disabled=true;
   q.value='';q.oninput();q.disabled=true;
   $('#send').hidden=true;$('#stop').hidden=false;
   $('.chat-body').classList.remove('fresh');$('.welcome')?.remove();$('.sugg')?.remove();
@@ -96,6 +115,7 @@ async function showChat(newAnswer=false){
   }catch(err){
    $('#progress').textContent='';$('#pending').insertAdjacentHTML('beforeend',`<div class="error-line">${esc(err.message)}</div>`);
    $$('#progress,#pending,#toolsLog,#citations',log).forEach(el=>el.removeAttribute('id'));
+   if(modelSelect)modelSelect.disabled=false;
    q.disabled=false;q.value=question;q.oninput();$('#send').hidden=false;$('#stop').hidden=true;
    area.scrollTop=area.scrollHeight;q.focus()
   }

@@ -11,6 +11,8 @@ import secrets
 from urllib.parse import urlsplit
 import wave
 
+from model_http import USER_AGENT, http_error
+
 
 MAX_BYTES = 16 * 1024 * 1024
 _MAX_RESPONSE = 8 * 1024 * 1024
@@ -66,7 +68,7 @@ def validate(config):
 def _post(config, body, content_type="application/json"):
     # A direct connection never follows a redirect or forwards the bearer token.
     parts, path = _endpoint(config)
-    headers = {"Content-Type": content_type, "Accept": "application/json"}
+    headers = {"Content-Type": content_type, "Accept": "application/json", "User-Agent": USER_AGENT}
     key = config.get("api_key", "").strip()
     if key:
         headers["Authorization"] = "Bearer " + key
@@ -81,11 +83,11 @@ def _post(config, body, content_type="application/json"):
         connection.request("POST", path, body, headers)
         with connection.getresponse() as response:
             if not 200 <= response.status < 300:
-                hint = {401: "请检查密钥", 403: "访问被拒绝", 404: "请检查接口路径",
-                        429: "请检查额度或稍后重试"}.get(response.status, "请检查模型配置")
-                if 300 <= response.status < 400:
-                    hint = "不允许重定向，请填写最终地址"
-                raise RuntimeError(f"模型服务 HTTP {response.status}，{hint}")
+                try:
+                    raw = response.read(8193)
+                except (OSError, client.HTTPException):
+                    raw = b""
+                raise http_error(response.status, raw, key)
             raw = response.read(_MAX_RESPONSE + 1)
     except (OSError, client.HTTPException, ValueError, OverflowError):
         raise RuntimeError("连接模型服务失败或超时，请检查服务地址、网络和证书") from None

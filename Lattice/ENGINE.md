@@ -39,6 +39,16 @@
 
 工具功能要求所选模型及其网关支持原生函数调用。只提供 Responses API 或不兼容的自定义协议时，需改用兼容端点。HTTP 401 可检查密钥，404 可核对模型标识及地址，400 可先关闭工具再测试问答。没有账号时可使用本地摘录验证资料引用及工作流。
 
+## 连接失败排查
+
+模型请求统一发送应用标识 `User-Agent: Lattice/0.2`。连接测试失败时会展示经过密钥脱敏和长度限制的服务端错误代码及说明，不会显示完整网页、响应头或请求地址。
+
+- 出现 `API_KEY_DISABLED` 表示服务商已停用密钥。请在对应服务商控制台启用密钥或更换可用密钥，修改模型 ID 无法解决此错误。
+- 出现 `Cloudflare 1010` 表示服务拒绝客户端标识。请联系服务商检查访问防护规则。
+- 服务返回网页或访问验证页面时，请核对 API 地址。浏览器能打开网站，只能说明网页访问可用。
+- HTTP 404 可核对模型 ID 和接口路径。模型 ID 应以服务商实际提供的清单为准。
+- HTTP 502 表示模型网关或其上游服务异常，503 表示模型服务暂时不可用，504 表示上游响应超时。可稍后重试，并向服务商反馈错误码。
+
 ## 检索和识别接口
 
 四类服务都需要配置地址。以 `https://example.com/v1` 为例，向量请求会发到 `https://example.com/v1/embeddings`。**向量只填基础地址**，其余三类也接受以下表格中对应的完整接口路径。
@@ -87,7 +97,11 @@
 
 ## 离线验证
 
-在 Lattice 源码目录运行以下命令。接口由本机模拟服务或模拟响应验证，命令、Git 与 MCP 使用临时项目。本版本尚未通过真实云端模型服务验证。
+在 Lattice 源码目录运行以下命令。离线接口测试使用本机模拟服务或模拟响应，命令、Git 与 MCP 使用临时项目。Python 回归共 128 项，其中 1 项因缺少可选 pypdf 依赖跳过，其余通过。模型设置界面的五类模型回归通过。
+
+已向 TK API 的主线路（https://ai.tkapi.site/v1）及服务商提供的国内线路（https://tkapi.cc.cd/v1）发送真实请求。启用密钥后，两条线路的模型清单接口均返回 HTTP 200。主线路上 gpt-6 和 gpt-5.3-codex-spark 的流式 Chat Completions 请求返回 Cloudflare HTTP 502 / origin_bad_gateway，非流式 Chat Completions、非流式 Responses API 及关闭进程代理后重试也返回 502。国内线路的 Chat Completions 请求同样返回 502。服务商备用线路（https://svip.tkapi.site/v1）的 Chat Completions 请求也返回 HTTP 502，由 nginx 返回 JSON 错误 upstream_error / Upstream request failed。后续测试了服务商模型清单中的 gpt-5.5，该型号仍返回 Cloudflare 502。随后按测试密钥所分配的 Codex 快速通道，将请求型号更换为 gpt-6.3-astra，最小请求成功返回 OK。Lattice 应用内的连接测试也显示成功，保存修正后的模型配置后，新建对话实测回复 OK。此前 502 现象与 gpt-6、gpt-5.5 等型号有关，当前配置 gpt-6.3-astra 已通过真实聊天验证。
+
+已通过界面将模型配置更新为“TK API · GPT-6.3 Astra”（模型 ID：gpt-6.3-astra），密钥继续使用 Windows DPAPI 加密保存。该配置被一个 Agent 使用，应用内真实对话已回复 OK。
 
 ~~~powershell
 python -m unittest discover -s tests -p test_engine.py -v

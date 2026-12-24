@@ -6,6 +6,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from urllib.error import HTTPError
 from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations
 from pathlib import Path
@@ -303,6 +304,7 @@ class KnowledgeTests(unittest.TestCase):
             def encode(request, timeout):
                 self.assertEqual(request.full_url, "https://example.invalid/v1/embeddings")
                 self.assertEqual(request.get_header("Authorization"), "Bearer mock-key")
+                self.assertEqual(request.get_header("User-agent"), "Lattice/0.2")
                 items = json.loads(request.data)["input"]
                 data = [{"index": i, "embedding": [1, 0] if "苹果" in t or "果实" in t else [0, 1]}
                         for i, t in enumerate(items)]
@@ -332,6 +334,19 @@ class KnowledgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "向量服务"):
                 changed.add_document(self.a, "坏请求", "无效数据")
             self.assertEqual(len(changed.documents(self.a)), 1)
+
+    def test_embedding_http_error_explains_disabled_key(self):
+        key = "mock-local-embedding-secret"
+        embedder = _Embedder({"url": "https://example.invalid/v1", "model": "mock", "api_key": key})
+        raw = io.BytesIO(json.dumps({"code": "API_KEY_DISABLED", "message": key}).encode())
+        error = HTTPError(embedder.url, 401, "Unauthorized", {}, raw)
+        with patch("knowledge.urllib.request.build_opener") as build:
+            build.return_value.open.side_effect = error
+            with self.assertRaisesRegex(ValueError, "密钥已停用") as caught:
+                embedder.encode(["本地测试"])
+        self.assertIn("API_KEY_DISABLED", str(caught.exception))
+        self.assertNotIn(key, str(caught.exception))
+        self.assertTrue(raw.closed)
 
     def test_embedding_config_and_explicit_local_mode(self):
         env = {"LATTICE_EMBED_BASE_URL": "https://env.invalid/v1",

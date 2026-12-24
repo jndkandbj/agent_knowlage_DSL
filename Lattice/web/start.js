@@ -33,10 +33,12 @@ async function handleAction(b){
   case 'new-agent':return createAgent();
   case 'edit-agent':return createAgent('',lookup(S.agents,id));
   case 'ask-agent':chosen=id;return navigate('chat');
+  case 'bind-agent':return navigate('channels',{target_type:'agent',agent_id:id});
   case 'copy-name':return copyText(lookup(S.agents,id)?.name||'');
   case 'copy-path':return copyText(S.data_dir);
   case 'del-agent':case 'del-model':case 'del-thread':return removeItem(act.slice(4),id);
   case 'new-model':return modelEditor();
+  case 'discover-models':return discoverModels();
   case 'edit-model':return modelEditor(id);
   case 'toggle-model':return toggleModel(id);
   case 'new-flow':return newFlow();

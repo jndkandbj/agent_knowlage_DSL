@@ -86,7 +86,7 @@ async function navigate(next,id=''){
  if(next==='models')showModels();
  if(next==='flows')await showFlows(id);
  if(next==='knowledge')await showKnowledge(id);
- if(next==='channels')await showChannels()
+ if(next==='channels')await showChannels(id)
 }
 function availableModes(ids){
  const modes=new Set(S.bases.filter(b=>ids.includes(b.id)).flatMap(b=>b.modes));
@@ -100,15 +100,16 @@ function showAgents(){
  <p class="desc">${esc(a.prompt||'通用助手')}</p>
  <div class="tags">${a.kb_ids.map(k=>tag('BookOpen',lookup(S.bases,k)?.name,'mint')).join('')||tag('BookOpen','未绑定知识库')}</div>
  <div class="tags">${a.kb_ids.length?agentModes(a).map(m=>tag('',modeNames[m])).join('')||tag('CircleAlert','请重新选择检索方式'):''}${a.tools.length?tag('Wrench',a.tools.length+' 项工具'):''}</div>
- <div class="cardActions">${btn('ask-agent','MessageSquareText','开始对话','tiny',a.id)}<span class="spacer"></span>${ib('copy-name','Copy','复制 Agent 名称',a.id)}${ib('del-agent','Trash2','删除 Agent',a.id,'danger')}</div></article>`).join('')}</div>
+ <div class="cardActions">${btn('ask-agent','MessageSquareText','开始对话','tiny',a.id)}${ib('bind-agent','MessagesSquare','绑定消息渠道',a.id)}<span class="spacer"></span>${ib('copy-name','Copy','复制 Agent 名称',a.id)}${ib('del-agent','Trash2','删除 Agent',a.id,'danger')}</div></article>`).join('')}</div>
  ${S.agents.length?'':empty('Bot','还没有 Agent','先创建一个助手，再绑定你的知识库。')}`)
 }
 async function createAgent(kb='',agent=null){
  const chatModels=S.models.filter(m=>m.type==='chat');
+ const generativeModels=chatModels.filter(m=>m.id!=='local');
  const a=agent||{name:'',color:'green',model_id:chatModels[1]?.id||'local',kb_ids:kb?[kb]:[],modes:Object.keys(modeNames),follow_modes:true,tools:[],mcp:[]};
  const result=await dialog({title:agent?'编辑 Agent':'新建 Agent',width:615,ok:agent?'保存修改':'创建 Agent',
  html:`<div class="splitrow"><div class="grow">${input('名称','name',a.name,'例如：研发问答助手','text',true)}</div><label class="field">标识颜色<select class="input" name="color">${opts(['松绿','琥珀','湖蓝','浅紫'].map((name,i)=>({name,id:['green','amber','blue','violet'][i]})),a.color)}</select></label></div>
- <label class="field">回答模型<select class="input" name="model_id">${opts(chatModels,a.model_id)}</select><small id="modelHint"></small></label>
+ <label class="field">回答模型<select class="input" name="model_id">${opts(chatModels,a.model_id)}</select><div class="row"><small id="modelHint" class="grow"></small><button type="button" class="btn tiny" data-agent-add-model ${generativeModels.length?'hidden':''}>添加模型</button></div></label>
  <label class="field">角色指令<textarea class="input" rows="3" name="prompt" placeholder="回答范围、输出格式和语气">${esc(a.prompt)}</textarea></label>
  <div class="field">绑定知识库${S.bases.length?checks(Object.fromEntries(S.bases.map(k=>[k.id,k.name])),'kb_ids',a.kb_ids):'<small>请先在知识库中创建资料库。</small>'}<small>每次提问自动检索勾选的资料库。修改配置后需新开对话。</small></div>
  <div id="agentRetrieval" class="field"><div class="row">检索方式<span class="spacer"></span><label class="caption"><input type="checkbox" name="follow_modes" ${(a.follow_modes??a.modes.length===3)?'checked':''}> 跟随知识库设置</label></div>
@@ -118,6 +119,20 @@ async function createAgent(kb='',agent=null){
  <label class="field" id="mcpConfig">MCP 服务列表（JSON）<textarea class="input code" name="mcp" rows="4" placeholder='[{"name":"示例","command":"node.exe","args":["server.js"]}]'>${a.mcp.length?esc(JSON.stringify(a.mcp,null,2)):''}</textarea><small>参数按明文保存，请勿包含密钥。</small></label></div>`,
  setup:el=>{
   const follow=$('[name=follow_modes]',el),manual=new Set(a.modes);
+  const addModel=$('[data-agent-add-model]',el);
+  addModel.onclick=async()=>{
+   const before=new Set(S.models.map(m=>m.id));
+   try{
+    await modelEditor();
+    const added=S.models.find(m=>m.type==='chat'&&!before.has(m.id));
+    if(added){
+     const select=$('[name=model_id]',el);
+     select.innerHTML=opts(S.models.filter(m=>m.type==='chat'),added.id);
+     select.value=added.id;sync()
+     if(view==='agents')showAgents()
+    }
+   }catch(e){toast(e.message||'打开模型设置失败')}
+  };
   const sync=ev=>{
    const ids=$$('[name=kb_ids]:checked',el).map(e=>e.value),available=availableModes(ids);
    $('#agentRetrieval',el).hidden=!ids.length;
@@ -132,6 +147,7 @@ async function createAgent(kb='',agent=null){
    $('#modeHint',el).textContent=!$('[name=modes]:checked',el)?'当前没有可用的检索方式，请勾选或改为跟随知识库设置。':follow.checked?'每个库使用自己启用的方式，调整知识库后自动跟随。':'仅在各库已启用的范围内使用勾选的方式。';
    const local=$('[name=model_id]',el).value==='local';
    $('#modelHint',el).textContent=local?'本地摘录只返回命中原文，不使用生成模型或角色指令。添加模型后可生成回答。':'将问题、近六轮对话和相关材料发送给选定模型。';
+   addModel.hidden=S.models.some(m=>m.type==='chat'&&m.id!=='local') || !local;
    $('#toolFields',el).hidden=local;$('#mcpConfig',el).hidden=!$('[value=mcp]',el).checked
   };
   el.addEventListener('change',sync);sync()
@@ -150,7 +166,17 @@ async function createAgent(kb='',agent=null){
 window.createAgent=createAgent;
 async function removeItem(kind,id){
  const names={model:'模型',agent:'Agent',thread:'对话',flow:'工作流',run:'运行记录'};
- if(!await confirmBox('删除'+names[kind],`确认删除这条${names[kind]}吗？此操作无法撤销。`))return;
+ if(kind==='model'){
+  const model=lookup(S.models,id),users=S.agents.filter(a=>a.model_id===id),active=model&&activeModel(model);
+  if(users.length||active){
+   const reasons=[];
+   if(users.length)reasons.push(`<p>仍被 ${users.length} 个 Agent 使用</p><ul>${users.map(a=>`<li>${esc(a.name)}</li>`).join('')}</ul><p class="caption">请先编辑这些 Agent，改用其他对话模型。</p>`);
+   if(active)reasons.push('<p>这是当前已启用的检索模型。</p><p class="caption">请先在模型卡片上停用，再删除。</p>');
+   await dialog({title:'暂不能删除模型',html:`<strong>${esc(model?.name||'模型')}</strong>${reasons.join('')}`,ok:'知道了',cancel:'',width:470});return
+  }
+  if(!await dialog({title:'删除模型',ok:'删除模型',style:'danger',width:500,
+   html:`<strong>${esc(model.name)}</strong><p>${esc(categories[model.type]?.name||'')} · ${esc(model.model)} · ${esc(modelVendor(model))}</p><p class="caption">删除后将移除接口地址和已保存密钥，此操作无法撤销。</p>`}))return
+ }else if(!await confirmBox('删除'+names[kind],`确认删除这条${names[kind]}吗？此操作无法撤销。`))return;
  await api('remove',{kind,id});await refresh();
  if(kind==='thread'){if(current===id)await navigate('chat');return}
  if(kind==='model')showModels();if(kind==='agent')showAgents();if(kind==='flow')await navigate('flows')

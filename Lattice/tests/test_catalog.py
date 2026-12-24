@@ -186,6 +186,31 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(self.state()["models"], baseline)
         self.assertFalse(self.desk.db.all("model"))
 
+    def test_discovered_models_import_without_network_and_skip_duplicates(self):
+        source = self.save("chat", name="OpenAI 主账号", url="http://127.0.0.1:1/v1", model="gpt-small")
+        with patch("catalog.model_discovery.discover", return_value=[
+                {"id": "gpt-small", "owned_by": "openai"}, {"id": "gpt-large", "owned_by": "openai"}]) as discover:
+            self.assertEqual([row["id"] for row in self.desk.call("discover_models", {"id": source})["models"]],
+                             ["gpt-small", "gpt-large"])
+            discover.assert_called_once()
+            result = self.desk.call("import_models", {"id": source, "type": "chat",
+                                                        "model_ids": ["gpt-small", "gpt-large", "gpt-large"]})
+            self.assertEqual(len(result["ids"]), 1)
+            self.assertEqual(result["skipped"], ["gpt-small"])
+            imported = self.desk.db.get("model", result["ids"][0])
+            original = self.desk.db.get("model", source)
+            self.assertEqual(imported["model"], "gpt-large")
+            self.assertEqual(imported["url"], original["url"])
+            self.assertEqual(imported["provider"], original["provider"])
+            self.assertEqual(imported["key"], original["key"])
+            self.assertEqual(len(self.desk.call("import_models", {"id": source, "type": "chat",
+                                                                    "model_ids": ["gpt-large"]})["ids"]), 0)
+        before = self.state()["models"]
+        for bad in ([], ["x" * 257], ["bad\nmodel"]):
+            with self.assertRaises(ValueError):
+                self.desk.call("import_models", {"id": source, "type": "chat", "model_ids": bad})
+        self.assertEqual(before, self.state()["models"])
+
     def test_recognized_media_text_enters_shared_knowledge_base(self):
         kb = self.kb("create_base", "会议记录")["id"]
         image, audio = self.save("vllm"), self.save("asr")

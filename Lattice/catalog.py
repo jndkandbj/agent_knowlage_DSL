@@ -1,6 +1,7 @@
 """Typed model profiles and application-wide retrieval settings."""
 import engine
 import model_services
+import model_discovery
 from knowledge import _Embedder
 from storage import secret, uid
 
@@ -110,6 +111,66 @@ class Catalog:
             vector = _Embedder(cfg).encode(["连接测试"])[0]
             return f"向量接口连接成功 · {len(vector)} 维"
         return model_services.probe(cfg)
+
+    def _source(self, ident):
+        ident = field({"id": ident}, "id")
+        item = self.db.get("model", ident)
+        if item.get("provider") != "openai":
+            raise ValueError("请选择已保存的 OpenAI 兼容服务，其他协议请手动添加模型")
+        return item
+
+    def discover(self, ident):
+        return model_discovery.discover(credentials(self._source(ident)))
+
+    def import_models(self, ident, model_ids, kind=None):
+        # Import is local only. Validate the complete selection before any writes.
+        if not isinstance(model_ids, list) or not 1 <= len(model_ids) <= 200:
+            raise ValueError("请每次选择 1 到 200 个模型")
+        selected = []
+        for model in model_ids:
+            model = field({"model": model}, "model", 256)
+            if not model.isprintable():
+                raise ValueError("模型 ID 格式无效")
+            if model not in selected:
+                selected.append(model)
+        with self.db.lock:
+            source = self._source(ident)
+            kind = kind if kind is not None else source.get("type", "chat")
+            if kind not in TYPES:
+                raise ValueError("模型类别无效")
+            config = credentials(source)
+            existing = self.db.all("model")
+            names = {item["name"].casefold() for item in existing}
+            same_models = set()
+            for item in existing:
+                if (item.get("provider") == source["provider"] and
+                        model_discovery.base_url(item) == model_discovery.base_url(source) and
+                        item.get("type", "chat") == kind):
+                    try:
+                        if credentials(item)["api_key"] == config["api_key"]:
+                            same_models.add(item["model"])
+                    except ValueError:
+                        pass
+            created, skipped = [], []
+            for model in selected:
+                if model in same_models:
+                    skipped.append(model)
+                    continue
+                # Run the usual protocol and category validation without a request.
+                item = self._draft(dict(type=kind, provider=source["provider"], model=model,
+                                        url=model_discovery.base_url(source), api_key=config["api_key"]))
+                item.pop("api_key")
+                base = (source["name"] + " · " + model)[:60]
+                name, suffix = base, 1
+                while name.casefold() in names:
+                    suffix += 1
+                    tail = " (" + str(suffix) + ")"
+                    name = base[:60-len(tail)] + tail
+                names.add(name.casefold())
+                item.update(id=uid(), name=name, revision=uid(), key=source.get("key", ""))
+                created.append(item)
+            self.db.put_many("model", created)
+        return {"ids": [item["id"] for item in created], "skipped": skipped}
 
     def save(self, d, identity):
         item = dict(self._draft(d), **identity, revision=uid())

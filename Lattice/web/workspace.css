@@ -22,6 +22,10 @@
 #question{resize:none;display:block;width:100%;padding:3px 6px;border:0;outline:0;background:transparent;min-height:68px;line-height:1.6;font-size:15px;max-height:25vh}
 #question::placeholder,.input::placeholder{color:#96a19b}
 .composeTools{gap:4px;margin-top:7px}
+.chatModelPick{max-width:44%;padding-right:5px;cursor:pointer}
+.chatModelPick select{min-width:0;max-width:100%;width:100%;border:0;background:transparent;text-overflow:ellipsis;cursor:pointer;outline-offset:3px}
+.chatModelPick:focus-within{background:var(--light);outline:2px solid #9fcab8;outline-offset:1px}
+.chatModelPick select:disabled{cursor:wait}
 .minor-action{font-size:13px;color:#4f5f57;max-width:28%;min-width:0;gap:6px;border-radius:8px;padding:7px 9px}
 #send,#stop{width:35px;height:35px;display:grid;place-items:center;border-radius:50%;background:var(--green);color:white;margin-left:6px;flex:none}
 #send:hover{background:#06593f}
@@ -148,6 +152,10 @@
 .runRow .grow{text-align:left}
 .runRow .elide{margin-top:6px}
 .runRow:hover{background:var(--light)}
+.chatModelPick{display:flex;align-items:center;gap:5px;max-width:220px;border:1px solid transparent;border-radius:7px;padding:4px 7px;cursor:pointer}
+.chatModelPick:hover,.chatModelPick:focus-within{border-color:var(--line);background:var(--light)}
+.chatModelPick select{min-width:0;max-width:175px;border:0;background:transparent;color:inherit;font:inherit;outline:none;cursor:pointer}
+.chat-model-summary{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
 .tag.failed{color:#b23d1c;background:#fff1e8}
 @media(max-width:1080px){.flowbar{padding:0 12px;gap:5px}.flowHead{padding:0 15px}.flowbar .segment button{padding:5px 9px}#flowOutput{padding:15px}.chat-width{width:calc(100% - 44px)}}
 @media(max-width:890px){#rail:not(.small){width:180px;padding-inline:7px}.flowGrid{grid-template-columns:minmax(0,1fr) minmax(280px,.9fr)}.flowHead{gap:3px}.flowbar .hint,.flowbar>svg{display:none}.sugg{margin-top:10px}.welcome{padding-bottom:12px}.editorFoot{display:none}}

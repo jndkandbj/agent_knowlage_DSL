@@ -51,7 +51,7 @@ function renderModel(m){
  <div class="modelMeta">${local?'':`<div class="row">${ico('Server',14)}<span class="grow elide">${esc(modelVendor(m))}</span>${ico('KeyRound',13)}${m.has_key?'已保存密钥':'无密钥'}</div>`}
  <div class="${local?'':'elide'}" title="${esc(details)}">${esc(details)}</div></div>
  <div class="cardActions">${action}${active?tag('Check','已启用','mint'):''}<span class="spacer"></span>
- ${local?tag('Check','内置','mint'):ib('edit-model','Pencil','编辑模型',m.id)+ib('del-model','Trash2','删除模型',m.id,'danger')}</div></article>`
+ ${local?tag('Check','内置','mint'):btn('edit-model','Pencil','修改设置','tiny',m.id)+ib('del-model','Trash2','删除模型',m.id,'danger')}</div></article>`
 }
 function showModels(){
  const emb=S.embedding,rerank=lookup(S.models,S.reranker);
@@ -60,7 +60,8 @@ function showModels(){
   const n=key==='all'?S.models.length:S.models.filter(m=>m.type===key).length;
   return `<button type="button" data-category="${key}" aria-pressed="${key===modelCategory}">${label}<span>${n}</span></button>`
  }).join('');
- page('模型设置','按用途管理模型。API 密钥由当前 Windows 账户加密保存。',btn('new-model','Plus','添加模型','primary'),
+ const canDiscover=S.models.some(m=>m.id!=='local'&&m.provider==='openai');
+ page('模型设置','按用途管理模型。API 密钥由当前 Windows 账户加密保存。',`<div class="row">${canDiscover?btn('discover-models','List','获取模型列表',''):''}${btn('new-model','Plus','添加模型','primary')}</div>`,
  `<div class="modelBar">
  <div class="modelTabs" role="group" aria-label="按模型分类筛选">${tabs}</div>
  <label class="modelSearch">${ico('Search',16)}<input id="modelSearch" type="search" aria-label="搜索模型" value="${esc(modelFilter)}" placeholder="搜索模型或服务商"></label>
@@ -89,6 +90,40 @@ function showModels(){
  };
  $('#modelSearch').oninput=e=>{modelFilter=e.target.value;draw()};
  draw()
+}
+async function discoverModels(){
+ const sources=S.models.filter(m=>m.id!=='local'&&m.provider==='openai');
+ if(!sources.length){toast('请先添加并保存一个 OpenAI 兼容服务');return}
+ const initial=sources[0].id;
+ await dialog({title:'导入服务商模型',width:560,ok:'导入所选模型',html:`<label class="field">已保存的服务<select class="input" id="discoverySource">${opts(sources,initial)}</select><small>只请求该服务的 GET /models 接口。使用已保存的密钥，列表仅在本机展示。</small></label>
+ <label class="field">模型用途<select class="input" id="discoveryType">${opts(Object.entries(categories).map(([id,c])=>({id,name:c.name+'模型'})),'chat')}</select></label>
+ <div class="row"><button type="button" class="btn" id="reloadModels">刷新列表</button><span class="caption grow" id="discoveryStatus">正在获取模型列表…</span></div>
+ <div id="discoveredModels" class="discoveredModels" aria-live="polite"></div>`,
+  setup:el=>{
+   const source=$('#discoverySource',el),status=$('#discoveryStatus',el),list=$('#discoveredModels',el),reload=$('#reloadModels',el);
+   const load=async()=>{
+    reload.disabled=true;status.textContent='正在获取模型列表…';status.className='caption grow';list.replaceChildren();
+    try{
+     const result=await api('discover_models',{id:source.value});
+     if(!result.models.length)status.textContent='服务返回了空模型列表，可继续手动添加。';
+     else{
+      status.textContent=`发现 ${result.models.length} 个模型，请勾选要保存的项目。`;
+      list.innerHTML=result.models.map(m=>`<label class="discoveredModel"><input type="checkbox" value="${esc(m.id)}"><span class="grow"><strong>${esc(m.id)}</strong>${m.owned_by?`<small>${esc(m.owned_by)}</small>`:''}</span></label>`).join('');
+     }
+    }catch(e){status.textContent=e.message;status.className='caption failed'}
+    finally{reload.disabled=false}
+   };
+   reload.onclick=load;source.onchange=load;load()
+  },
+  save:async(_,el)=>{
+   const selected=$$('input[type=checkbox]:checked',$('#discoveredModels',el)).map(input=>input.value);
+   if(!selected.length)throw Error('请至少勾选一个模型');
+   if(selected.length>200)throw Error('每次最多导入 200 个模型');
+   const result=await api('import_models',{id:$('#discoverySource',el).value,type:$('#discoveryType',el).value,model_ids:selected});
+   await refresh();showModels();
+   toast(`已导入 ${result.ids.length} 个模型${result.skipped.length?`，跳过 ${result.skipped.length} 个重复项`:''}`)
+  }
+ })
 }
 const shareNote={
  embedding:'启用 RAG 的知识库在导入、补建或重建时会发送文档分块，使用匹配向量检索时会发送查询。',
@@ -120,7 +155,7 @@ async function modelEditor(id){
  ${input('模型 ID','model',m.model,'填写服务商提供的模型 ID','text',true)}
  <label class="field wide">接口协议<select class="input" name="provider"></select></label>
  <label class="field wide">服务基础地址<input class="input" name="url" value="${esc(m.url)}" autocomplete="off"><small>包含接口版本路径，例如 /v1。本机服务可以使用 HTTP。</small></label>
- <label class="field wide">API 密钥<input type="password" class="input" name="api_key" autocomplete="off" placeholder="${m.has_key?'留空保留原密钥':'本机服务可留空'}"></label>
+ <label class="field wide">API 密钥<input type="password" class="input" name="api_key" autocomplete="off" placeholder="${m.has_key?'留空保留原密钥':'本机服务可留空'}"><small>修改服务地址或接口协议时，请重新输入密钥，或勾选清空已保存的密钥。</small></label>
  ${m.has_key?'<label class="wide caption"><input type="checkbox" name="clear_key"> 清空已保存的密钥</label>':''}
  <div id="typeHint" class="wide notice"></div>
  <div class="row wide">${btn('test-model','Cable','测试连接')}<span class="caption grow" id="probeResult" role="status"></span></div>

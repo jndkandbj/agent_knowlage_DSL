@@ -164,7 +164,7 @@ function showFlowLibrary(){
   selection()
  }
  function showMenu(b,f){
-  menu.innerHTML=btn('edit-flow','Pencil','编辑信息','',f.id)+btn('copy-flow','Copy','复制工作流','',f.id)+
+  menu.innerHTML=btn('edit-flow','Pencil','编辑信息','',f.id)+btn('bind-flow','MessagesSquare','绑定消息渠道','',f.id)+btn('copy-flow','Copy','复制工作流','',f.id)+
    btn('runs-flow','History','运行记录','',f.id)+btn('archive-flow',f.archived?'Undo2':'Archive',f.archived?'恢复工作流':'归档工作流','',f.id)+
    btn('delete-flow','Trash2','删除工作流','danger',f.id);
   menu.showPopover();
@@ -174,7 +174,9 @@ function showFlowLibrary(){
   $('button',menu).focus()
  }
  async function applyListChange(act,f){
-  if(act==='edit-flow'||act==='copy-flow'){
+  if(act==='bind-flow'){
+   await navigate('channels',{target_type:'flow',flow_id:f.id});return
+  }else if(act==='edit-flow'||act==='copy-flow'){
    const saved=await editFlowMetadata(f,act==='copy-flow');
    if(!saved)return;
    if(act==='copy-flow')return openCreatedFlow(saved)
@@ -234,7 +236,7 @@ async function showFlows(id=''){
  if(!flow)return showFlowLibrary();
  main.innerHTML=`<header class="top flowHead">${btn('flow-home','ArrowLeft','工作流','soft')}
  <select id="flowSelect" aria-label="当前工作流">${flowOptions(flow)}</select>
- ${ib('rename-flow','Pencil','重命名') }${ib('delete-flow','Trash2','删除工作流','','danger')}<span class="spacer"></span>
+ ${ib('bind-flow','MessagesSquare','绑定消息渠道',flow.id)}${ib('rename-flow','Pencil','重命名') }${ib('delete-flow','Trash2','删除工作流','','danger')}<span class="spacer"></span>
  ${btn('new-flow','Plus','新建','soft')}${btn('save-flow','Save','保存')}${btn('run-flow','Play','运行','primary')}
  <button type="button" class="btn danger" data-act="cancel" hidden>${ico('Square',14)} 停止</button></header>
  <section class="flowGrid">
@@ -297,7 +299,7 @@ async function showFlows(id=''){
  }
  function lock(on,running=false){
   sel.disabled=code.disabled=q.disabled=on;
-  for(const act of ['flow-home','insert-agent','save-flow','new-flow','delete-flow','rename-flow','run-flow','history-flow'])ctl(act).disabled=on;
+  for(const act of ['flow-home','insert-agent','save-flow','new-flow','bind-flow','delete-flow','rename-flow','run-flow','history-flow'])ctl(act).disabled=on;
   ctl('cancel').hidden=!running;ctl('run-flow').hidden=running
  }
  async function save(name=flow.name){
@@ -339,6 +341,7 @@ async function showFlows(id=''){
  }
  const actions={
   'flow-home':()=>navigate('flows'),
+  'bind-flow':b=>navigate('channels',{target_type:'flow',flow_id:b.dataset.id}),
   'flow-help':()=>dialog({title:'Python 工作流',cancel:'',ok:'知道了',html:`<p>用 question 读取运行输入，用 ask 按名称或 ID 调用 Agent。每次调用独立检索，返回文本。将最终文本赋给 result，使用 print 记录日志。</p><pre class="scriptPreview">draft = ask("资料助手", question)
 print("已完成检索")
 result = ask("验收专员", f"请核对以下资料：\\n{draft}")</pre><p>可使用标准库、分支和循环。每次运行最多 100 步、10 分钟。临时目录在结束后清理。需要保留的文件请使用绝对路径。</p>`}),

@@ -94,11 +94,20 @@ class ModelServicesTest(unittest.TestCase):
         path, headers, data = self.http.calls[0]
         self.assertEqual(path, "/v1/rerank")
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
+        self.assertEqual(headers["User-Agent"], "Lattice/0.2")
         self.assertEqual(json.loads(data), {"model": "demo", "query": "哪条有关联？",
                                            "documents": ["检索记录", "知识图谱"], "top_n": 2})
         self.http.reply = {"results": [{"index": 2, "document": {"text": "replacement"}}]}
         last = {"text": "第三段"}
         self.assertEqual(services.rerank(self.config(), "检索", self.hits + [last]), [last] + self.hits)
+
+    def test_disabled_key_error_is_actionable_and_redacted(self):
+        self.http.status = 401
+        self.http.reply = {"code": "API_KEY_DISABLED", "message": "disabled " + TOKEN}
+        with self.assertRaisesRegex(RuntimeError, "API_KEY_DISABLED") as caught:
+            services.probe(self.config())
+        self.assertIn("密钥已停用", str(caught.exception))
+        self.assertNotIn(TOKEN, str(caught.exception))
 
     def test_rank_skips_trivial_cases_and_rejects_invalid_indices(self):
         for n in (0, 1):

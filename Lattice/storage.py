@@ -89,6 +89,13 @@ class Store:
                        (kind, data["id"], dump(data), time.time_ns()))
         return data
 
+    def put_many(self, kind, items):
+        now = time.time_ns()
+        rows = [(kind, item["id"], dump(dict(item, updated=now // 1_000_000)), now + index)
+                for index, item in enumerate(items)]
+        with closing(self.connect()) as db, db:
+            db.executemany("INSERT OR REPLACE INTO records VALUES (?,?,?,?)", rows)
+
     def flows(self):
         # +f.id removes TEXT affinity so both lookups can use the JSON expression index.
         with closing(self.connect()) as db:

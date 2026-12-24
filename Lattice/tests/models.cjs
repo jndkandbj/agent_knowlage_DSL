@@ -12,6 +12,7 @@ const server=http.createServer(async (req,res)=>{
  try {
   assert.equal(req.method,'POST');
   assert.equal(req.headers.authorization,'Bearer mock-local-only');
+  assert.equal(req.headers['user-agent'],'Lattice/0.2');
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
   const raw=Buffer.concat(chunks);
@@ -25,6 +26,11 @@ const server=http.createServer(async (req,res)=>{
   const data=JSON.parse(raw.toString('utf8'));
   const type=data.model.replace(/^mock-/,'');
   calls.push(type);
+  if(type==='disabled-chat'){
+   assert.equal(req.url,'/v1/chat/completions');
+   res.writeHead(401,{'Content-Type':'application/json'});
+   return res.end(JSON.stringify({code:'API_KEY_DISABLED',message:'disabled mock-local-only'}));
+  }
   if(type==='embedding'){
    assert.equal(req.url,'/v1/embeddings');
    const inputs=Array.isArray(data.input)?data.input:[data.input];
@@ -144,6 +150,20 @@ const server=http.createServer(async (req,res)=>{
   await q('dialog[open] [data-act=test-model]').click();
   await q('#probeResult.success').waitFor();
   assert.equal(calls.length,beforeEdit+1);
+  // A rejected upstream key should explain the problem without exposing its value.
+  await field('model').fill('mock-disabled-chat');
+  await q('dialog[open] [data-act=test-model]').click();
+  await q('#probeResult.failed').filter({hasText:'密钥已停用'}).waitFor();
+  const disabledError=await q('#probeResult').innerText();
+  assert.match(disabledError,/API_KEY_DISABLED/);
+  assert.doesNotMatch(disabledError,/mock-local-only/);
+  assert.doesNotMatch(await q('dialog[open]').innerText(),/mock-local-only/);
+  assert.equal(calls.length,beforeEdit+2);
+  assert.equal(calls.at(-1),'disabled-chat');
+  await field('model').fill('mock-chat');
+  await q('dialog[open] [data-act=test-model]').click();
+  await q('#probeResult.success').waitFor();
+  assert.equal(calls.length,beforeEdit+3);
   await page.keyboard.press('Escape');
   await q('#modelSearch').fill('录音');
   await card('asr').waitFor();
