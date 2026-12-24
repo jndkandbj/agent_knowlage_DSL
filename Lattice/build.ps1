@@ -88,6 +88,7 @@ Copy-LatticeFiles "$SitePackages\pypdf" "$runtime\pypdf" @('.py', '.typed') -Tre
 Copy-LatticeFiles $PSScriptRoot $app @('.py')
 Copy-LatticeFiles "$PSScriptRoot\web" "$app\web" @('.js', '.css', '.html', '.svg') -Tree
 Copy-LatticeFiles $PSScriptRoot $package @('.md')
+Copy-LatticeFiles "$PSScriptRoot\examples" "$app\examples" @('.py', '.md', '.zip') -Tree
 Copy-LatticeFiles "$PSScriptRoot\licenses" $licenses -Tree
 Copy-Item -LiteralPath "$sdk\LICENSE.txt" -Destination "$licenses\webview2.txt"
 Copy-Item -LiteralPath "$sdk\NOTICE.txt" -Destination "$licenses\webview2-notice.txt"

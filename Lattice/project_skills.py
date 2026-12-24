@@ -4,10 +4,16 @@ New Skills are application resources stored under the local Lattice data
 directory. The project-scoped implementation remains as a compatibility path
 for older databases and callers that still send ``project``.
 """
+import base64
+import hashlib
 import os
 import re
+import shutil
+import stat
 import tempfile
+import zipfile
 from pathlib import Path
+from pathlib import PurePosixPath
 
 import engine
 from catalog import field
@@ -37,11 +43,149 @@ def _path(db, item):
     return target
 
 
+def _skill_dir(db, item):
+    path = _path(db, item)
+    return path.parent
+
+
 def _version(path):
-    if not path.is_file():
+    if not path.exists():
         return ""
-    stat = path.stat()
-    return f"{stat.st_mtime_ns}-{stat.st_size}"
+    if path.is_file():
+        stat = path.stat()
+        return f"{stat.st_mtime_ns}-{stat.st_size}"
+    digest = hashlib.sha256()
+    for child in sorted((p for p in path.rglob("*") if p.is_file()),
+                        key=lambda p: p.relative_to(path).as_posix().casefold()):
+        rel = child.relative_to(path).as_posix().encode("utf-8")
+        digest.update(len(rel).to_bytes(4, "big")); digest.update(rel)
+        with child.open("rb") as stream:
+            for block in iter(lambda: stream.read(65536), b""):
+                digest.update(block)
+    return digest.hexdigest()
+
+
+def _zip_files(encoded):
+    if not isinstance(encoded, str) or len(encoded) > 18 * 1024 * 1024:
+        raise ValueError("ZIP 文件过大，压缩包最多 12 MiB")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, base64.binascii.Error):
+        raise ValueError("无效的 ZIP 文件数据") from None
+    if len(raw) > 12 * 1024 * 1024:
+        raise ValueError("压缩包最多 12 MiB")
+    try:
+        archive = zipfile.ZipFile(__import__("io").BytesIO(raw))
+    except (zipfile.BadZipFile, OSError):
+        raise ValueError("无法打开 ZIP 压缩包") from None
+    with archive:
+        entries = archive.infolist()
+        if not entries or len(entries) > 500:
+            raise ValueError("压缩包必须包含 1 至 500 个文件")
+        total = 0
+        seen = set()
+        result = {}
+        for info in entries:
+            name = info.filename.replace("\\", "/")
+            mode = info.external_attr >> 16
+            file_type = stat.S_IFMT(mode)
+            is_dir = info.is_dir() or file_type == stat.S_IFDIR
+            parts = name[:-1].split("/") if is_dir and name.endswith("/") else name.split("/")
+            if (name.startswith("/") or not parts or any(p in ("", ".", "..") for p in parts)
+                    or "\0" in name or file_type not in (0, stat.S_IFREG, stat.S_IFDIR)):
+                raise ValueError("压缩包含有不安全的路径或符号链接")
+            for part in parts:
+                stem = part.split(".", 1)[0].upper()
+                if (any(ord(ch) < 32 or ch in '<>:"|?*' for ch in part)
+                        or part.endswith((".", " "))
+                        or stem in {"CON", "PRN", "AUX", "NUL"}
+                        or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)):
+                    raise ValueError("压缩包含有 Windows 不支持的文件名")
+            if info.flag_bits & 1:
+                raise ValueError("不支持带密码的压缩包")
+            rel = PurePosixPath(*parts)
+            key = rel.as_posix().casefold()
+            if key in seen:
+                raise ValueError("压缩包含有重复路径")
+            seen.add(key)
+            if is_dir:
+                continue
+            total += info.file_size
+            if info.file_size > 16 * 1024 * 1024 or total > 64 * 1024 * 1024:
+                raise ValueError("解压内容最多 64 MiB，单个文件最多 16 MiB")
+            if info.file_size > max(1024 * 1024, info.compress_size * 250):
+                raise ValueError("压缩包的解压比例异常")
+            try:
+                data = archive.read(info)
+            except (RuntimeError, zipfile.BadZipFile, OSError):
+                raise ValueError("压缩包文件无法读取") from None
+            if len(data) != info.file_size:
+                raise ValueError("压缩包文件大小不匹配")
+            result[rel.as_posix()] = data
+        return result
+
+
+def decode_archive(encoded):
+    """Decode a bounded ZIP archive into safe relative file names and bytes."""
+    return _zip_files(encoded)
+
+
+def archive_root(files):
+    """Remove one common wrapper directory used by many ZIP exports."""
+    names = list(files)
+    first = {PurePosixPath(name).parts[0] for name in names if PurePosixPath(name).parts}
+    if len(first) == 1 and all(len(PurePosixPath(name).parts) > 1 for name in names):
+        wrapper = next(iter(first))
+        return {PurePosixPath(name).relative_to(wrapper).as_posix(): content
+                for name, content in files.items()}
+    return files
+
+
+def _extract_files(files, destination):
+    destination.mkdir(parents=True, exist_ok=False)
+    for relative, data in files.items():
+        target = destination.joinpath(*PurePosixPath(relative).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+def _import_skill_zip(db, data):
+    files = _zip_files(data.get("archive"))
+    skill_docs = [name for name in files if PurePosixPath(name).name.casefold() == "skill.md"]
+    if len(skill_docs) != 1:
+        raise ValueError("每个 Skill 压缩包必须且只能包含一个 SKILL.md")
+    doc = PurePosixPath(skill_docs[0])
+    selected = {PurePosixPath(name).relative_to(doc.parent).as_posix(): content
+                for name, content in files.items()
+                if PurePosixPath(name).is_relative_to(doc.parent)}
+    selected = {("SKILL.md" if name.casefold() == "skill.md" else name): content
+                for name, content in selected.items()}
+    if "skill.md" not in {name.casefold(): name for name in selected}:
+        raise ValueError("SKILL.md 文件名无效")
+    skill_file = next(content for name, content in selected.items() if name.casefold() == "skill.md")
+    try:
+        content = skill_file.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("SKILL.md 必须是 UTF-8 文本") from None
+    if not content.strip() or "\0" in content or len(skill_file) > engine._MAX_FILE:
+        raise ValueError("SKILL.md 不能为空，且最多 1 MiB")
+    fallback = doc.parent.name or Path(data.get("filename", "skill.zip")).stem
+    name = _safe_name(data.get("name") or fallback)
+    if any(other["name"].casefold() == name.casefold() for other in db.all("skill")):
+        raise ValueError("这个 Skill 名称已经在使用")
+    item = db.put("skill", dict(name=name, enabled=True, version="", description=_description(content)))
+    target = _skill_dir(db, item)
+    temp = target.with_name(target.name + ".importing")
+    try:
+        _extract_files(selected, temp)
+        temp.replace(target)
+        item = db.put("skill", dict(item, version=_version(target),
+                                     description=_description(content)))
+    except Exception:
+        shutil.rmtree(temp, ignore_errors=True)
+        db.remove("skill", item["id"])
+        raise
+    return dict(item, path=f"{name}/SKILL.md", files=len(selected))
 
 
 def _read(path):
@@ -80,7 +224,7 @@ def _global_items(db):
         path = _path(db, item)
         if not path.is_file():
             continue
-        current = _version(path)
+        current = _version(path.parent)
         if current != item.get("version", ""):
             item = db.put("skill", dict(item, version=current,
                                          description=_description(_read(path))))
@@ -92,6 +236,8 @@ def _global_items(db):
 
 def _global_manage(db, data):
     op = data.get("op", "list")
+    if op == "import_zip":
+        return _import_skill_zip(db, data)
     if op == "list":
         users = {item["id"]: sum(item["id"] in a.get("skill_ids", [])
                                   for a in db.all("agent")) for item in db.all("skill")}
@@ -105,7 +251,7 @@ def _global_manage(db, data):
             raise ValueError("未找到 Skill，请刷新后重试")
         path = _path(db, item)
         content = _read(path)
-        return dict(content=content, version=_version(path), item=item)
+        return dict(content=content, version=_version(path.parent), item=item)
 
     if op == "save":
         content = data.get("content")
@@ -119,41 +265,38 @@ def _global_manage(db, data):
             raise ValueError("这个 Skill 名称已经在使用")
         if item:
             old_path = _path(db, item)
-            if data.get("version", "") != _version(old_path):
+            if data.get("version", "") != _version(old_path.parent):
                 raise ValueError("Skill 已被修改，请刷新后重试")
             if name != item["name"]:
-                new_path = _path(db, dict(item, name=name))
-                if new_path.exists():
+                new_dir = _skill_dir(db, dict(item, name=name))
+                if new_dir.exists():
                     raise ValueError("这个 Skill 名称已经在使用")
-                _write(new_path, content)
-                old_path.unlink(missing_ok=True)
-                target = new_path
+                old_dir = _skill_dir(db, item)
+                old_dir.rename(new_dir)
+                target = new_dir / "SKILL.md"
+                _write(target, content)
             else:
                 _write(old_path, content)
                 target = old_path
             return db.put("skill", dict(item, name=name, enabled=bool(item.get("enabled", True)),
-                                        version=_version(target), description=_description(content)))
+                                        version=_version(target.parent), description=_description(content)))
         saved = db.put("skill", dict(id=ident, name=name, enabled=bool(data.get("enabled", True)),
                                     version="", description=_description(content)))
         path = _path(db, saved)
         _write(path, content)
-        return db.put("skill", dict(saved, version=_version(path)))
+        return db.put("skill", dict(saved, version=_version(path.parent)))
 
     if not item:
         raise ValueError("未找到 Skill，请刷新后重试")
     path = _path(db, item)
-    if data.get("version", "") != _version(path):
+    if data.get("version", "") != _version(path.parent):
         raise ValueError("Skill 已被修改，请刷新后重试")
     if op == "toggle" and isinstance(data.get("enabled"), bool):
         return db.put("skill", dict(item, enabled=data["enabled"]))
     if op == "remove":
         if any(item["id"] in agent.get("skill_ids", []) for agent in db.all("agent")):
             raise ValueError("仍有 Agent 绑定此 Skill，请先解除绑定或停用 Skill")
-        path.unlink(missing_ok=True)
-        try:
-            path.parent.rmdir()
-        except OSError:
-            pass
+        shutil.rmtree(path.parent, ignore_errors=True)
         db.remove("skill", item["id"])
         return True
     raise ValueError("无效的 Skill 操作")
@@ -236,5 +379,21 @@ def load_for_agent(db, skill_ids):
         path = _path(db, item)
         if not path.is_file():
             continue
-        result.append(dict(name=item["name"], content=_read(path), version=_version(path)))
+        resources = {}
+        total = 0
+        for child in sorted(path.parent.rglob("*"), key=lambda p: p.as_posix().casefold()):
+            if not child.is_file() or child == path or child.is_symlink():
+                continue
+            rel = child.relative_to(path.parent).as_posix()
+            try:
+                raw = child.read_bytes()
+                text = raw.decode("utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if "\0" in text or len(raw) > 256 * 1024 or total + len(raw) > 2 * 1024 * 1024:
+                continue
+            resources[rel] = text
+            total += len(raw)
+        result.append(dict(name=item["name"], content=_read(path), files=resources,
+                           version=_version(path.parent)))
     return result

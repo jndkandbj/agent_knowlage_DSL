@@ -1,10 +1,16 @@
 'use strict';
 // Run from source with node tests/settings.cjs. Only temporary data is used.
-const {chromium}=require('playwright'),{spawn}=require('node:child_process');
+const {chromium}=require('playwright'),{spawn,spawnSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'lattice-settings-'));
 const project=path.join(tmp,'示例项目'),file=path.join(project,'.agents','skills','review','SKILL.md');
 fs.mkdirSync(project);
+function makeZip(target,entries){
+ const code='import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"w"); '+
+  Object.entries(entries).map(([name,content])=>`z.writestr(${JSON.stringify(name)},${JSON.stringify(content)})`).join('; ')+'; z.close()';
+ const result=spawnSync('python',['-c',code,target],{encoding:'utf8'});
+ if(result.status!==0)throw Error(result.stderr||'无法创建 ZIP 测试文件')
+}
 const child=spawn('python',['-B','-X','utf8','-u','app.py','--desktop','--data',path.join(tmp,'data')],{
  cwd:path.resolve(__dirname,'..'),windowsHide:true,env:{...process.env,LATTICE_EMBED_MODEL:'',LATTICE_EMBED_BASE_URL:'',LATTICE_EMBED_API_KEY:''}
 });
@@ -55,7 +61,26 @@ child.stderr.pipe(process.stderr);
   await click('bind-mcp');await save();assert.ok(await field('mcp_ids').isChecked());
   await q('dialog .dialogfoot [data-close]').click();
   await click('remove-mcp');await save();await page.getByText('还没有 MCP 服务').waitFor();
-  await tab('skills');await click('skill-project');await field('project').fill(project);await save();
+  const mcpZip=path.join(tmp,'demo-mcp.zip');
+  makeZip(mcpZip,{'demo-mcp/server.py':'print("stdio")','demo-mcp/README.md':'Install dependencies manually.'});
+  const mcpPicker=page.waitForEvent('filechooser');await click('import-mcp-zip');await (await mcpPicker).setFiles(mcpZip);
+  await field('name').waitFor();assert.equal(await field('command').inputValue(),'python');
+  assert.equal(await field('args').inputValue(),'server.py');await save();
+  await q('.settingRow').filter({hasText:'demo-mcp'}).waitFor();
+  const managed=await page.evaluate(()=>api('state'));
+  const importedMcp=managed.mcp_servers.find(item=>item.name==='demo-mcp');
+  assert.ok(fs.existsSync(path.join(importedMcp.cwd,'server.py')));
+  assert.equal(fs.readFileSync(path.join(importedMcp.cwd,'README.md'),'utf8'),'Install dependencies manually.');
+  await click('remove-mcp');await save();
+  await tab('skills');
+  const skillZip=path.join(tmp,'review-package.zip');
+  makeZip(skillZip,{'review-package/SKILL.md':'# Packaged review\nRead the checklist first.','review-package/references/checklist.md':'Check facts and cite sources.'});
+  await click('new-skill');
+  const skillPicker=page.waitForEvent('filechooser');await q('#importSkillZip').click();await (await skillPicker).setFiles(skillZip);
+  await q('.settingRow').filter({hasText:'review-package'}).waitFor();
+  assert.equal(fs.readFileSync(path.join(tmp,'data','skills','review-package','references','checklist.md'),'utf8'),'Check facts and cite sources.');
+  await click('remove-skill');await save();
+  await click('skill-project');await field('project').fill(project);await save();
   await click('new-skill');
   await q('dialog [type=file]').setInputFiles({name:'review.md',mimeType:'text/markdown',buffer:Buffer.from('# 检查清单')});
   await q('dialog [name=name][type=text]').waitFor();
@@ -72,7 +97,7 @@ child.stderr.pipe(process.stderr);
   await q('.settingsFilter input').fill('review');await click('remove-skill');await save();
   await page.getByText('项目中还没有 Skill').waitFor();assert.ok(!fs.existsSync(file));
   assert.deepEqual(errors,[]);
-  console.log('PASS: settings navigation, MCP bindings, project Skills, Markdown import, preview, search and narrow layout')
+  console.log('PASS: settings navigation, MCP bindings and ZIP import, Skill ZIP and Markdown import, preview, search and narrow layout')
  }catch(e){
   console.error(e,errors);process.exitCode=1;
   if(page)console.error(await page.locator('body').innerText())

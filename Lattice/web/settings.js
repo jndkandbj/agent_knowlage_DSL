@@ -8,6 +8,15 @@ function settingsPage(title,description,actions,content){
  $('.page',main).classList.add('settingsPage')
 }
 
+async function zipToBase64(file){
+ const bytes=new Uint8Array(await file.arrayBuffer());
+ const parts=[];
+ for(let offset=0;offset<bytes.length;offset+=0x8000){
+  parts.push(String.fromCharCode(...bytes.subarray(offset,Math.min(offset+0x8000,bytes.length))))
+ }
+ return btoa(parts.join(''))
+}
+
 const settingsSearch={mcp:'',skills:''};
 function settingsList(items,placeholder,blank,render,searchText){
  const host=$('#settingsList');
@@ -72,11 +81,11 @@ async function bindMcpAgent(id){
 
 function showMcp(){
  const custom=S.agents.filter(a=>a.mcp?.length);
- settingsPage('MCP 服务','在多个 Agent 中共用本地服务。每次查询或调用工具前都需要确认。',
-  btn('new-mcp','Plus','添加服务','primary'),
+ settingsPage('MCP 服务','统一管理本机服务，再到 Agent 设置中选择可用服务。每次查询或调用工具前都需要确认。',
+  btn('new-mcp','Plus','添加服务','primary')+btn('import-mcp-zip','Archive','导入 ZIP','soft'),
   `<div id="settingsList"></div>
-  ${custom.length?`<h3 class="modelSub">Agent 专用配置</h3><div class="settingUsers">${custom.map(a=>btn('edit-agent','Bot',a.name+' · '+a.mcp.map(s=>s.name).join('、'),'tiny soft',a.id)).join('')}</div>`:''}
-  <div class="settingsNote">${ico('ShieldCheck',16)}<span>仅支持本机标准输入输出（stdio）服务。也可以在「Agent 管理 → 项目工具」中选择服务。</span></div>`);
+  ${custom.length?`<h3 class="modelSub">旧版 Agent 私有配置</h3><div class="settingUsers">${custom.map(a=>btn('edit-agent','Bot',a.name+' · '+a.mcp.map(s=>s.name).join('、'),'tiny soft',a.id)).join('')}</div><p class="caption">这些配置保留以兼容旧 Agent。编辑时可以将服务迁移到共享 MCP，再清除私有配置。</p>`:''}
+  <div class="settingsNote">${ico('ShieldCheck',16)}<span>仅支持本机标准输入输出（stdio）服务。在 Agent 新建或编辑窗口中选择可用服务。</span></div>`);
  settingsList(S.mcp_servers||[],'搜索服务、命令或 Agent',
   empty('Cable',custom.length?'还没有共享 MCP 服务':'还没有 MCP 服务','添加已安装的服务，绑定 Agent 后即可在项目对话中使用。'),
   server=>{
@@ -88,17 +97,18 @@ function showMcp(){
 }
 
 async function mcpEditor(id){
- const server=id?lookup(S.mcp_servers,id):{name:'',command:'',args:[],enabled:true};
+ const server=id?lookup(S.mcp_servers,id):{name:'',command:'',args:[],cwd:'',enabled:true};
  const users=id?mcpUsers(id):[];
  const result=await dialog({title:id?'编辑 MCP 服务':'添加 MCP 服务',width:560,
   html:`${input('服务名称','name',server.name,'例如 project-tools','text',true)}
   ${input('启动程序','command',server.command,'例如 node.exe 或程序的绝对路径','text',true)}
   <label class="field">启动参数<textarea class="input code" name="args" rows="4" spellcheck="false" placeholder="C:\\Tools\\server.js&#10;--verbose">${esc(server.args.join('\n'))}</textarea>
   <small>每行一个参数，路径包含空格时也无需加引号。参数以明文保存，请勿填写密钥。</small></label>
+  ${server.cwd?`<div class="notice">工作目录由 ZIP 导入包管理，当前为 <code>${esc(server.cwd)}</code>。</div>`:''}
   <label class="row"><input type="checkbox" name="enabled" ${server.enabled?'checked':''}>启用服务</label>
   ${users.length?`<div class="notice">修改将从下一轮对话起应用到 ${esc(users.map(a=>a.name).join('、'))}。</div>`:''}`,
   save:f=>api('save_mcp',{id,name:f.get('name'),command:f.get('command'),enabled:f.has('enabled'),
-   args:f.get('args').split(/\r?\n/).filter(v=>v.trim())})
+   args:f.get('args').split(/\r?\n/).filter(v=>v.trim()),...(server.cwd?{cwd:server.cwd}:{})})
  });
  if(result){
   if(!id)settingsSearch.mcp='';
@@ -107,6 +117,32 @@ async function mcpEditor(id){
   toast('MCP 服务已保存')
  }
  return result
+}
+
+async function importMcpZip(){
+ const file=await new Promise(resolve=>{
+  const picker=document.createElement('input');picker.type='file';picker.accept='.zip,application/zip';
+  picker.onchange=()=>resolve(picker.files?.[0]||null);picker.click()
+ });
+ if(!file)return;
+ try{
+  if(file.size>12*1024*1024)throw Error('压缩包最多 12 MiB');
+  const archive=await zipToBase64(file);
+  const suggested=await api('inspect_mcp_zip',{archive,filename:file.name});
+  const command=suggested.command||'';
+  const args=(suggested.args||[]).join('\n');
+  const result=await dialog({title:'导入 MCP 压缩包',width:600,
+   html:`<div class="notice">导入会保留 ZIP 内文件。Lattice 不会自动安装依赖或运行服务。
+    检测到 ${suggested.total_files} 个文件${command?`，建议入口为 ${esc(command)} ${esc(args)}`:'，未能唯一识别入口，请填写启动方式'}。</div>
+    ${input('服务名称','name',suggested.name||file.name.replace(/\.zip$/i,''),'例如项目工具','text',true)}
+    ${input('启动程序','command',command,'Python、Node.js 或已安装的 .exe 程序','text',true)}
+    <label class="field">启动参数<textarea class="input code" name="args" rows="4" placeholder="每行一个参数">${esc(args)}</textarea></label>
+    <small>如缺少依赖，请先查看包内 README 或清单，手动安装后再运行。</small>`,
+   save:f=>api('import_mcp_zip',{archive,filename:file.name,name:f.get('name').trim(),command:f.get('command').trim(),
+    args:f.get('args').split(/\r?\n/).filter(v=>v.trim())})
+  });
+  if(result){settingsSearch.mcp='';await refresh();if(view==='mcp')showMcp();toast('MCP 压缩包已导入')}
+ }catch(e){await dialog({title:'导入失败',ok:'知道了',cancel:'',html:`<p>${esc(e.message)}</p>`})}
 }
 
 async function changeMcp(id,remove){
@@ -158,7 +194,8 @@ async function skillEditor(id){
   html:`${input('Skill 名称','name',item?.name||'','例如 code-review','text',true)}
   <div class="row"><strong class="grow">SKILL.md</strong>
   <button type="button" class="btn tiny" id="importSkill">导入 Markdown</button>
-  <input type="file" accept=".md,.markdown" hidden>
+  <button type="button" class="btn tiny" id="importSkillZip">导入 Skill ZIP</button>
+  <input type="file" accept=".md,.markdown,.zip,application/zip" hidden>
   <button type="button" class="btn tiny" id="previewSkill">预览</button></div>
   <textarea class="input code" rows="13" aria-label="Skill 指南" name="content" spellcheck="false" placeholder="# 使用场景&#10;&#10;说明何时使用此 Skill，以及具体步骤。">${esc(file.content)}</textarea>
   <div class="markdown skillPreview" hidden></div>
@@ -167,8 +204,15 @@ async function skillEditor(id){
   setup:el=>{
    const editor=$('[name=content]',el),preview=$('.skillPreview',el),toggle=$('#previewSkill',el),source=$('[type=file]',el);
    toggle.onclick=()=>{editor.hidden=!editor.hidden;preview.hidden=!editor.hidden;toggle.textContent=editor.hidden?'继续编辑':'预览';if(editor.hidden)preview.innerHTML=md(editor.value)||'暂无内容'};
-   $('#importSkill',el).onclick=()=>source.click();
+   $('#importSkill',el).onclick=()=>{source.accept='.md,.markdown';source.click()};
+   $('#importSkillZip',el).onclick=()=>{source.accept='.zip,application/zip';source.click()};
    source.onchange=async()=>{const file=source.files[0],error=$('.error-line',el);if(!file)return;try{
+    if(/\.zip$/i.test(file.name)){
+     if(file.size>12*1024*1024)throw Error('压缩包最多 12 MiB');
+     const archive=await zipToBase64(file);
+     const imported=await api('skills',{op:'import_zip',archive,filename:file.name,name:$('[name=name]',el).value.trim()});
+     error.textContent='';source.value='';await refresh();if(view==='skills')showSkills();toast(`已导入 Skill ZIP（${imported.files} 个文件）`);el.close();return
+    }
     if(file.size>1024*1024)throw Error('仅支持 1 MiB 以内的指南');
     const content=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
     if(editor.value&&!await confirmBox('替换内容','使用导入的 Markdown 替换当前草稿吗？'))return;
@@ -180,6 +224,8 @@ async function skillEditor(id){
  });
  if(result){settingsSearch.skills='';await refresh();if(view==='skills')showSkills();toast('Skill 已保存')}
 }
+
+window.importMcpZip=importMcpZip;
 
 async function changeSkill(id,remove){
  const item=lookup(skillItems,id);if(!item)return;

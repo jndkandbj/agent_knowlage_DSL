@@ -86,7 +86,7 @@ def main():
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--desktop", action="store_true")
     args = parser.parse_args()
-    desk = Desk(args.data)
+    desk = Desk(args.data, demo_resources=True)
     with Api(desk) as server:
         print(server.url, flush=True)
         if args.desktop:

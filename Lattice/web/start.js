@@ -45,6 +45,7 @@ async function handleAction(b){
   case 'edit-mcp':return mcpEditor(id);
   case 'bind-mcp':return bindMcpAgent(id);
   case 'toggle-mcp':case 'remove-mcp':return changeMcp(id,act==='remove-mcp');
+  case 'import-mcp-zip':return importMcpZip();
   case 'skill-project':return navigate('skills');
   case 'refresh-skills':return showSkills();
   case 'new-skill':return skillEditor();

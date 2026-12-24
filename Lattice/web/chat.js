@@ -1,5 +1,19 @@
 'use strict';
-let messages=[],chatModelChoice='',chatModelAgent='',chatWasThread=false;
+let messages=[],chatModelChoice='',chatModelAgent='',chatWasThread=false,chatAttachmentOwner='',pendingAttachments=[];
+const chatAttachmentLimit=12*1024*1024,chatAttachmentSingleLimit=8*1024*1024,chatAttachmentCount=8;
+const chatAttachmentExtensions=new Set('png jpg jpeg gif webp txt text md markdown mdx csv tsv json jsonl ndjson log yaml yml xml html htm rst py js ts css sql ini toml go rs java c h cpp vue pdf docx pptx xlsx'.split(' '));
+const chatAttachmentMimes={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+function attachmentSize(file){return Math.max(1,Math.round(file.data.length*.75))}
+function attachmentIcon(file){return file.mime_type?.startsWith('image/')?'Files':'FileText'}
+function attachmentExtension(name){const match=String(name||'').toLowerCase().match(/\.([a-z0-9]+)$/);return match?.[1]||''}
+function attachmentMime(file){return file.type||chatAttachmentMimes[attachmentExtension(file.name)]||''}
+function attachmentIsImage(file){return (file.mime_type||file.type||'').startsWith('image/')}
+function attachmentMarkup(file,pending=false,index=0){
+ const remove=pending?`<button type="button" class="attachment-remove" data-remove-attachment="${index}" aria-label="移除 ${esc(file.name)}">${ico('X',13)}</button>`:'';
+ const preview=attachmentIsImage(file)&&file.data?`<img src="data:${esc(file.mime_type)};base64,${file.data}" alt="${esc(file.name)}">`:ico(attachmentIcon(file),16);
+ return `<span class="attachment-chip">${preview}<span class="attachment-name" title="${esc(file.name)}">${esc(file.name)}</span>${remove}</span>`
+}
+function attachmentListMarkup(files,pending=false){return files?.length?`<div class="attachment-list${pending?' pending-attachments':''}">${files.map((f,i)=>attachmentMarkup(f,pending,i)).join('')}</div>`:''}
 function chatModelTip(model,retrieval){
  return retrieval?`已启用${retrieval}服务，检索时可能发送问题或片段。<button data-act="nav" data-id="models">查看设置</button>`:
   model.id==='local'?'本地摘录仅展示相关原文。<button data-act="nav" data-id="models">配置模型</button> 后可生成回答。':esc(model.model)+' · 请核对重要信息和引用来源。'
@@ -16,7 +30,7 @@ function toolLine(t){
 }
 function renderMessages(a,newAnswer){
  const log=$('#chatLog');
- log.innerHTML=messages.map((m,i)=>m.role==='user'?`<div class="userText">${esc(m.text)}</div>`:
+ log.innerHTML=messages.map((m,i)=>m.role==='user'?`<div class="userText"><span>${esc(m.text)}</span>${attachmentListMarkup(m.attachments)}</div>`:
  `<article class="assistantReply"><div class="replyHead">${avatar(a,true)}<strong>${esc(a.name)}</strong>${ib('copy-answer','Copy','复制回答',i)}</div>
  ${(m.tools||[]).filter(t=>t.status!=='running').map(toolLine).join('')}<div class="markdown">${md(m.text)}</div>${showRefs(m.sources)}</article>`).join('');
  const scroll=$('.chat-scroll');
@@ -36,6 +50,8 @@ function pickAgent(){
 }
 async function showChat(newAnswer=false){
  const t=lookup(S.threads,current);
+ const attachmentOwner=t?.id||'new:'+(lookup(S.agents,chosen)?.id||S.agents[0]?.id||'');
+ if(chatAttachmentOwner!==attachmentOwner){pendingAttachments=[];chatAttachmentOwner=attachmentOwner}
  const history=t?await api('messages',{id:t.id}):[];
  if(view!=='chat'||(t&&t.id!==current))return;
  if(t)chosen=t.agent_id;
@@ -66,8 +82,12 @@ async function showChat(newAnswer=false){
  ${archive?'<div class="notice chat-width">此对话的 Agent 或模型配置已变更。历史内容仍可查看，请新建对话继续。</div>':`
  <div class="dock chat-width">
  <form id="chatForm">
- <textarea id="question" rows="2" maxlength="32768" aria-label="提问" placeholder="向${esc(agent.name)}提问，Shift + Enter 换行"></textarea>
+ <textarea id="question" rows="2" aria-label="提问" placeholder="向${esc(agent.name)}提问，Shift + Enter 换行"></textarea>
+ <input id="attachmentInput" type="file" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.txt,.text,.md,.markdown,.mdx,.csv,.tsv,.json,.jsonl,.ndjson,.log,.yaml,.yml,.xml,.html,.htm,.rst,.py,.js,.ts,.css,.sql,.ini,.toml,.go,.rs,.java,.c,.h,.cpp,.vue,.pdf,.docx,.pptx,.xlsx">
+ <div id="attachmentPreview">${attachmentListMarkup(pendingAttachments,true)}</div>
+ <div class="attachment-help">PNG、JPG、GIF、WebP、文本及 PDF/DOCX/PPTX/XLSX · 单个最多 8 MiB，每条最多 8 个、合计 12 MiB</div>
  <div class="composeTools">
+ <button type="button" id="addAttachment" class="minor-action attach-button" aria-label="添加文件或图片" title="上传文件或图片">${ico('Paperclip',17)}<span>添加文件</span></button>
  <button type="button" class="minor-action" data-act="pick-agent">${ico('Bot',16)}<span class="elide">${esc(agent.name)}</span>${ico('ChevronDown',14)}</button>
  ${agent.tools.length?`<button type="button" data-act="project" class="minor-action" title="${esc(project)}">${ico('FolderOpen',16)}<span id="folderName" class="elide">${esc(project.split(/[\\/]/).pop()||'选择项目')}</span></button>`:''}
  <span class="spacer"></span>${t?`<button type="button" data-act="model-info" class="minor-action" title="此对话固定使用 ${esc(model.name)}，新建对话可选择其他模型">${ico('Cpu',15)}<span class="elide">${esc(model.name)}</span>${ico('LockKeyhole',12)}</button>`:
@@ -80,6 +100,54 @@ async function showChat(newAnswer=false){
  messages=history;
  if(t)renderMessages(agent,newAnswer);
  const q=$('#question');if(!q)return;
+ const attachmentInput=$('#attachmentInput');
+ let attachmentReadBusy=false;
+ const renderPendingAttachments=()=>{
+  const preview=$('#attachmentPreview');
+  if(preview)preview.innerHTML=attachmentListMarkup(pendingAttachments,true)
+ };
+ const setAttachmentControls=disabled=>{
+  const add=$('#addAttachment');
+  const input=$('#attachmentInput');
+  if(add)add.disabled=disabled;
+  if(input)input.disabled=disabled;
+  $$('.attachment-remove').forEach(button=>button.disabled=disabled);
+ };
+ const readAttachment=file=>new Promise((resolve,reject)=>{
+  const reader=new FileReader();reader.onerror=()=>reject(Error('读取文件失败，请重新选择'));
+  reader.onload=()=>{const value=String(reader.result||''),comma=value.indexOf(',');if(comma<0)return reject(Error('无法读取文件内容'));resolve({name:file.name,mime_type:attachmentMime(file),data:value.slice(comma+1),size:file.size})};
+  reader.readAsDataURL(file)
+ });
+ const addAttachments=async files=>{
+  if(attachmentReadBusy){toast('附件仍在读取，请稍候');return}
+  const selected=Array.from(files||[]);if(!selected.length)return;
+  const remaining=chatAttachmentCount-pendingAttachments.length;if(remaining<=0){toast('每条消息最多添加 8 个文件或图片');return}
+  if(selected.length>remaining)toast('已达到每条消息 8 个附件的上限，多余文件未添加');
+  const accepted=selected.slice(0,remaining);
+  let total=pendingAttachments.reduce((sum,f)=>sum+(f.size||attachmentSize(f)),0);
+  for(const file of accepted){
+   const extension=attachmentExtension(file.name);
+   if(!extension||!chatAttachmentExtensions.has(extension)){toast(`暂不支持 ${file.name}，请上传文本、PDF、DOCX、PPTX、XLSX 或 PNG/JPG/GIF/WebP`);return}
+   if(!file.size){toast(`附件 ${file.name} 为空`);return}
+   if(file.size>chatAttachmentSingleLimit){toast(`附件 ${file.name} 超过 8 MiB`);return}
+   if(total+file.size>chatAttachmentLimit){toast('附件总大小不能超过 12 MiB');return}
+   total+=file.size;
+  }
+  attachmentReadBusy=true;setAttachmentControls(true);
+  try{
+   const staged=[];
+   for(const file of accepted)staged.push(await readAttachment(file));
+   pendingAttachments.push(...staged);renderPendingAttachments();
+  }catch(err){toast(err.message||'读取附件失败')}
+  finally{attachmentReadBusy=false;setAttachmentControls(Boolean(busy))}
+ };
+ $('#addAttachment').onclick=()=>attachmentInput.click();
+ attachmentInput.onchange=async()=>{await addAttachments(attachmentInput.files);attachmentInput.value=''};
+ $('#attachmentPreview').onclick=e=>{const b=e.target.closest('[data-remove-attachment]');if(!b||attachmentReadBusy||busy)return;pendingAttachments.splice(Number(b.dataset.removeAttachment),1);renderPendingAttachments()};
+ $('#chatForm').addEventListener('paste',e=>{const files=Array.from(e.clipboardData?.items||[]).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();addAttachments(files)}});
+ $('#chatForm').addEventListener('dragover',e=>{e.preventDefault();$('#chatForm').classList.add('drag-over')});
+ $('#chatForm').addEventListener('dragleave',e=>{if(!e.relatedTarget||!$('#chatForm').contains(e.relatedTarget))$('#chatForm').classList.remove('drag-over')});
+ $('#chatForm').addEventListener('drop',e=>{e.preventDefault();$('#chatForm').classList.remove('drag-over');addAttachments(e.dataTransfer?.files)});
  const modelSelect=$('#chatModel');
  if(modelSelect)modelSelect.onchange=()=>{
   if(busy){modelSelect.value=chatModelChoice;return}
@@ -92,15 +160,16 @@ async function showChat(newAnswer=false){
  q.oninput=()=>{q.style.height='auto';q.style.height=Math.min(192,Math.max(68,q.scrollHeight))+'px'};
  q.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!busy)$('#chatForm').requestSubmit()}};
  $('#chatForm').onsubmit=async e=>{
-  e.preventDefault();const question=q.value.trim();if(!question||busy)return;
- const data={agent_id:chosen,question,thread_id:current,project,model_id:chatModelChoice};
+  e.preventDefault();const question=q.value.trim();if(attachmentReadBusy){toast('附件仍在读取，请稍候再发送');return}if((!question&&!pendingAttachments.length)||busy)return;
+ const outgoingAttachments=pendingAttachments.slice();
+ const data={agent_id:chosen,question,attachments:outgoingAttachments.map(({name,mime_type,data})=>({name,mime_type,data})),thread_id:current,project,model_id:chatModelChoice};
   if(!current)data.model_id=chatModelChoice;
   if(modelSelect)modelSelect.disabled=true;
-  q.value='';q.oninput();q.disabled=true;
+  q.value='';q.oninput();q.disabled=true;setAttachmentControls(true);
   $('#send').hidden=true;$('#stop').hidden=false;
   $('.chat-body').classList.remove('fresh');$('.welcome')?.remove();$('.sugg')?.remove();
   const log=$('#chatLog'),area=$('.chat-scroll');
-  log.insertAdjacentHTML('beforeend',`<div class="userText">${esc(question)}</div><article class="assistantReply"><div class="replyHead">${avatar(agent,true)}<strong>${esc(agent.name)}</strong><span id="progress" class="hint">处理中…</span></div><div id="toolsLog"></div><div class="markdown" id="pending"></div><div id="citations"></div></article>`);
+  log.insertAdjacentHTML('beforeend',`<div class="userText"><span>${esc(question)}</span>${attachmentListMarkup(outgoingAttachments)}</div><article class="assistantReply"><div class="replyHead">${avatar(agent,true)}<strong>${esc(agent.name)}</strong><span id="progress" class="hint">处理中…</span></div><div id="toolsLog"></div><div class="markdown" id="pending"></div><div id="citations"></div></article>`);
   area.scrollTop=area.scrollHeight;
   let output='';
   try{
@@ -111,12 +180,12 @@ async function showChat(newAnswer=false){
     if(kind==='sources'&&v.length)$('#citations').innerHTML=showRefs(v);
     if(stick)area.scrollTop=area.scrollHeight
    });
-   current=result.thread_id;await refresh();if(view==='chat'&&current===result.thread_id)await showChat(true)
+   pendingAttachments=[];current=result.thread_id;await refresh();if(view==='chat'&&current===result.thread_id)await showChat(true)
   }catch(err){
    $('#progress').textContent='';$('#pending').insertAdjacentHTML('beforeend',`<div class="error-line">${esc(err.message)}</div>`);
    $$('#progress,#pending,#toolsLog,#citations',log).forEach(el=>el.removeAttribute('id'));
    if(modelSelect)modelSelect.disabled=false;
-   q.disabled=false;q.value=question;q.oninput();$('#send').hidden=false;$('#stop').hidden=true;
+   q.disabled=false;q.value=question;q.oninput();setAttachmentControls(false);$('#send').hidden=false;$('#stop').hidden=true;
    area.scrollTop=area.scrollHeight;q.focus()
   }
  };

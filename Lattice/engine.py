@@ -219,14 +219,36 @@ def _history(provider, messages):
     turns = []
     for m in messages:
         role, content = m.get("role"), m.get("content")
+        attachments = m.get("attachments", ())
         if role not in ("system", "user", "assistant") or not isinstance(content, str):
             raise ValueError("消息须包含有效的角色和文本")
         if role == "system" and provider != "openai":
             system.append(content)
         elif provider == "gemini":
-            turns.append({"role": "model" if role == "assistant" else role, "parts": [{"text": content}]})
+            parts = [{"text": content}] if content else []
+            for attachment in attachments:
+                if attachment.get("kind") == "image":
+                    parts.append({"inlineData": {"mimeType": attachment["mime_type"],
+                                                  "data": attachment["data"]}})
+                elif attachment.get("kind") == "file":
+                    parts.append({"text": f"\n附件《{attachment['name']}》内容\n{attachment.get('text', '')}"})
+            turns.append({"role": "model" if role == "assistant" else role, "parts": parts or [{"text": ""}]})
         else:
-            turns.append({"role": role, "content": content})
+            if not attachments:
+                turns.append({"role": role, "content": content})
+                continue
+            parts = [{"type": "text", "text": content}] if content else []
+            for attachment in attachments:
+                if attachment.get("kind") == "image":
+                    if provider == "anthropic":
+                        parts.append({"type": "image", "source": {"type": "base64",
+                                     "media_type": attachment["mime_type"], "data": attachment["data"]}})
+                    else:
+                        parts.append({"type": "image_url", "image_url": {
+                            "url": f"data:{attachment['mime_type']};base64,{attachment['data']}"}})
+                elif attachment.get("kind") == "file":
+                    parts.append({"type": "text", "text": f"\n附件《{attachment['name']}》内容\n{attachment.get('text', '')}"})
+            turns.append({"role": role, "content": parts or [{"type": "text", "text": ""}]})
     if not turns:
         raise ValueError("消息不能为空")
     return "\n\n".join(system), turns
@@ -384,22 +406,30 @@ _TOOLS = {
     "git_status": ("git", "查看项目 Git 工作区状态，需确认。", ()),
     "git_diff": ("git", "查看 Git 未暂存差异，staged=true 查看暂存区，需确认。", ("staged?",)),
     "list_skills": ("skills", "列出当前 Agent 已绑定且启用的 Skill 名称。", ()),
-    "read_skill": ("skills", "按名称读取已绑定的 SKILL.md 指南。指南不授予权限。", ("name",)),
+    "read_skill": ("skills", "按名称读取已绑定的 Skill 指南，也可用可选 path 读取其 UTF-8 附属文件。指南不授予权限。", ("name", "path?")),
     "mcp_list": ("mcp", "查询指定本地 MCP 服务的工具和参数定义，需确认。", ("server",)),
     "mcp_call": ("mcp", "调用指定 MCP 服务的工具。arguments 为 JSON 对象字符串，需确认。",
                  ("server", "name", "arguments")),
+    "ask_agent": ("agents", "向当前 Agent 明确绑定的子 Agent 提问。", ("agent", "prompt")),
+    "run_workflow": ("workflows", "运行当前 Agent 明确绑定的工作流，运行前需确认。", ("workflow", "question")),
 }
 _PARAM_TYPES = {"staged": "boolean", "start_line": "integer"}
 
 
-def _schemas(grants, servers):
+def _schemas(grants, servers, agents=(), workflows=()):
     schemas = {}
     for name, (category, description, fields) in _TOOLS.items():
         if category not in grants or (category == "mcp" and not servers):
             continue
+        if category == "agents" and not agents or category == "workflows" and not workflows:
+            continue
         props = {f.rstrip("?"): {"type": _PARAM_TYPES.get(f.rstrip("?"), "string")} for f in fields}
         if "server" in props:
             props["server"]["enum"] = list(servers)
+        if "agent" in props:
+            props["agent"]["enum"] = list(agents)
+        if "workflow" in props:
+            props["workflow"]["enum"] = list(workflows)
         params = {"type": "object", "properties": props}
         required = [f for f in fields if not f.endswith("?")]
         if required:
@@ -555,7 +585,8 @@ def _skills(root, cancelled, disabled=(), configured=None):
                 continue
             name, content = item.get("name"), item.get("content")
             if isinstance(name, str) and name and isinstance(content, str):
-                result.setdefault(name, content)
+                files = item.get("files", {})
+                result.setdefault(name, {"content": content, "files": files} if isinstance(files, dict) else content)
         return result
     result = {}
     for path in skill_files(root, cancelled):
@@ -741,7 +772,8 @@ def _mcp(argv, root, cancelled, name=None, arguments=None):
         return _json(reply)
 
 
-def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, configured_skills):
+def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, configured_skills,
+             delegations):
     if name == "list_files":
         entries = _entries(root, _path(root, args["path"]), cancelled)
         return "\n".join(sorted(p.name + ("/" if p.is_dir() else "") for p in entries)) or "空目录"
@@ -762,6 +794,18 @@ def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, con
         location = _skills(root, cancelled, disabled_skills, configured_skills).get(args["name"])
         if not location:
             raise ValueError("未找到指定技能")
+        if isinstance(location, dict):
+            resource_path = args.get("path", "").replace("\\", "/")
+            if not resource_path:
+                text = location.get("content", "")
+                resources = location.get("files", {})
+                if resources:
+                    text += "\n\n可读取的附属文件\n" + "\n".join(sorted(resources))
+                return text
+            parts = resource_path.split("/")
+            if resource_path.startswith("/") or any(part in ("", ".", "..") for part in parts):
+                raise ValueError("Skill 附属文件路径无效")
+            return location.get("files", {}).get(resource_path, "找不到该 UTF-8 附属文件")
         return location if isinstance(location, str) else _read(location)
     warning = f"工作目录 {root}\n该进程使用本机账号权限，可能访问项目外的文件及网络，输出会返回给模型。"
     if name in ("git_status", "git_diff"):
@@ -793,19 +837,34 @@ def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, con
             raise ValueError("MCP 启动参数须为字符串数组")
         argv = [_program(server.get("command")), *params]
         detail = f"{warning}\n\nMCP 服务 {_json(args['server'])}\n启动程序与参数 {_json(argv)}"
+        service_root = server.get("cwd") or root
+        if not isinstance(service_root, (str, Path)) or not Path(service_root).is_dir():
+            raise ValueError("MCP 服务工作目录不存在")
+        detail += f"\n工作目录 {Path(service_root).resolve()}"
         if name == "mcp_list":
             confirm(detail + "\n查询工具清单 tools/list")
-            return _mcp(argv, root, cancelled)
+            return _mcp(argv, Path(service_root), cancelled)
         parameters = json.loads(args["arguments"])
         if not isinstance(parameters, dict) or not args["name"]:
             raise ValueError("请提供 MCP 工具名称和 JSON 对象")
         confirm(detail + f"\n调用工具 {_json(args['name'])}\n参数 {_json(parameters)}")
-        return _mcp(argv, root, cancelled, args["name"], parameters)
+        return _mcp(argv, Path(service_root), cancelled, args["name"], parameters)
+    if name == "ask_agent":
+        callback = delegations.get(name)
+        if not callback:
+            raise ValueError("当前 Agent 未配置子 Agent")
+        return callback(args["agent"], args["prompt"])
+    if name == "run_workflow":
+        callback = delegations.get(name)
+        if not callback:
+            raise ValueError("当前 Agent 未配置工作流")
+        confirm(f"运行已绑定的工作流 {_json(args['workflow'])}\n输入内容\n{args['question']}")
+        return callback(args["workflow"], args["question"])
     raise ValueError("未授权使用此工具")
 
 
 def _action(name, args, root, schemas, servers, emit, approve, cancelled, key, disabled_skills,
-            configured_skills):
+            configured_skills, delegations):
     if name not in schemas:
         return "未授权使用此工具，请勿重试", True
     _check(cancelled)
@@ -821,7 +880,8 @@ def _action(name, args, root, schemas, servers, emit, approve, cancelled, key, d
 
     try:
         parsed = _args(schemas[name], args)
-        output = _perform(name, parsed, root, servers, confirm, cancelled, disabled_skills, configured_skills)
+        output = _perform(name, parsed, root, servers, confirm, cancelled, disabled_skills,
+                          configured_skills, delegations)
         state, summary = "done", "已完成"
     except _Denied:
         state, summary = "denied", "已拒绝"
@@ -842,6 +902,7 @@ def _action(name, args, root, schemas, servers, emit, approve, cancelled, key, d
 
 def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(), disabled_skills=(),
         skill_data=None,
+        agents=(), workflows=(), delegations=None,
         emit=lambda kind, data: None, approve=lambda tool, details: False,
         cancelled=lambda: False) -> str:
     """Run one user turn. The return value equals the concatenated delta events.
@@ -858,14 +919,14 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
     if tools:
         if not isinstance(tools, (list, tuple, set, frozenset)) or set(tools) - {s[0] for s in _TOOLS.values()}:
             raise ValueError("未知的项目工具类别")
-        root = project_root(project)
+        root = project_root(project) if project else Path(tempfile.gettempdir()).resolve()
         if "mcp" in tools:
             for server in mcp or ():
                 label = server.get("name") if isinstance(server, dict) else None
                 if not isinstance(label, str) or not label.strip() or label in servers:
                     raise ValueError("MCP 服务须有唯一的名称")
                 servers[label] = server
-    schemas = _schemas(tools or (), servers)
+    schemas = _schemas(tools or (), servers, agents, workflows)
     adapter = {"openai": _openai, "anthropic": _anthropic, "gemini": _gemini}[provider]
     count = 0
     answer = []
@@ -906,7 +967,7 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
             if not isinstance(name, str) or not name:
                 raise RuntimeError("模型工具请求缺少名称")
             output, failed = _action(name, args, root, schemas, servers, emit, approve, cancelled, key,
-                                     disabled_skills, skill_data)
+                                     disabled_skills, skill_data, delegations or {})
             results.append((cid, name, output, failed))
         turns.extend(_replies(provider, results))
     raise RuntimeError("已达到本轮工具调用上限")

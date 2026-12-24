@@ -30,6 +30,7 @@ const lookup=(list,id)=>list.find(x=>x.id===id);
 const modelBy=id=>lookup(S.models,id)||S.models[0];
 const modeNames={wiki:'Wiki',rag:'RAG',graph:'知识图谱'};
 const toolsNames={read:'读取与搜索',write:'写入文件',shell:'PowerShell',git:'Git 状态与差异',skills:'Skills',mcp:'MCP'};
+const projectToolsNames=Object.fromEntries(Object.entries(toolsNames).filter(([id])=>['read','write','shell','git'].includes(id)));
 const sleep=ms=>new Promise(ok=>setTimeout(ok,ms));
 function toast(text){
  const el=document.createElement('div');el.className='toast';el.textContent=text;
@@ -102,14 +103,14 @@ function showAgents(){
  <div class="agentline">${avatar(a)}<div class="grow"><h3 class="elide">${esc(a.name)}</h3><div class="subline elide">${esc(modelBy(a.model_id).name)}</div></div>${ib('edit-agent','Pencil','编辑 Agent',a.id)}</div>
  <p class="desc">${esc(a.prompt||'通用助手')}</p>
  <div class="tags">${a.kb_ids.map(k=>tag('BookOpen',lookup(S.bases,k)?.name,'mint')).join('')||tag('BookOpen','未绑定知识库')}</div>
- <div class="tags">${a.kb_ids.length?agentModes(a).map(m=>tag('',modeNames[m])).join('')||tag('CircleAlert','请重新选择检索方式'):''}${a.mcp_ids?.length?tag('Cable',a.mcp_ids.length+' 个 MCP'):''}${a.skill_ids?.length?tag('BookOpenText',a.skill_ids.length+' 个 Skill'):''}${a.tools.length?tag('Wrench',a.tools.length+' 项工具'):''}</div>
+ <div class="tags">${a.kb_ids.length?agentModes(a).map(m=>tag('',modeNames[m])).join('')||tag('CircleAlert','请重新选择检索方式'):''}${(a.mcp_ids?.length||0)+(a.mcp?.length||0)?tag('Cable',(a.mcp_ids?.length||0)+(a.mcp?.length||0)+' 个 MCP'):''}${a.skill_ids?.length?tag('BookOpenText',a.skill_ids.length+' 个 Skill'):''}${a.child_agent_ids?.length?tag('Bot',a.child_agent_ids.length+' 个子 Agent'):''}${a.flow_ids?.length?tag('Workflow',a.flow_ids.length+' 个工作流'):''}${a.tools.length?tag('Wrench',a.tools.length+' 项项目工具'):''}</div>
  <div class="cardActions">${btn('ask-agent','MessageSquareText','开始对话','tiny',a.id)}${ib('bind-agent','MessagesSquare','绑定消息渠道',a.id)}<span class="spacer"></span>${ib('copy-name','Copy','复制 Agent 名称',a.id)}${ib('del-agent','Trash2','删除 Agent',a.id,'danger')}</div></article>`).join('')}</div>
  ${S.agents.length?'':empty('Bot','还没有 Agent','先创建一个助手，再绑定你的知识库。')}`)
 }
 async function createAgent(kb='',agent=null,bindMcp=''){
  const chatModels=S.models.filter(m=>m.type==='chat');
  const generativeModels=chatModels.filter(m=>m.id!=='local');
- const a=agent?{...agent}:{name:'',color:'green',model_id:chatModels[1]?.id||'local',kb_ids:kb?[kb]:[],modes:Object.keys(modeNames),follow_modes:true,tools:[],mcp:[],mcp_ids:[],skill_ids:[]};
+ const a=agent?{...agent}:{name:'',color:'green',model_id:chatModels[1]?.id||'local',kb_ids:kb?[kb]:[],modes:Object.keys(modeNames),follow_modes:true,tools:[],mcp:[],mcp_ids:[],skill_ids:[],child_agent_ids:[],flow_ids:[]};
  if(bindMcp){
   a.tools=[...new Set([...a.tools,'mcp'])];
   a.mcp_ids=[...(a.mcp_ids||[]),bindMcp]
@@ -121,28 +122,22 @@ async function createAgent(kb='',agent=null,bindMcp=''){
  <div class="field">绑定知识库${S.bases.length?checks(Object.fromEntries(S.bases.map(k=>[k.id,k.name])),'kb_ids',a.kb_ids):'<small>请先在知识库中创建资料库。</small>'}<small>每次提问自动检索勾选的资料库。修改配置后需新开对话。</small></div>
  <div id="agentRetrieval" class="field"><div class="row">检索方式<span class="spacer"></span><label class="caption"><input type="checkbox" name="follow_modes" ${(a.follow_modes??a.modes.length===3)?'checked':''}> 跟随知识库设置</label></div>
  <div id="agentModes"></div><small id="modeHint"></small></div>
- <div id="toolFields" class="field">项目工具${checks(toolsNames,'tools',a.tools)}
- <small>仅在桌面会话中选择项目后可用。读取的内容会发给模型。写入、命令、Git、MCP 逐次审批。请仅启用可信工具。</small>
+ <div id="toolFields" class="field">本地项目工具${checks(projectToolsNames,'tools',a.tools)}
+ <small>需要在桌面会话中选择项目。读取内容会发送给模型，写入、命令和 Git 操作逐次审批。</small></div>
+ <div id="agentBindings" class="field"><h3>Agent 可用资源</h3>
+ <small id="bindingHint">勾选后，该 Agent 可在桌面会话中调用对应资源。MCP 与工作流执行仍会请求本次确认。</small>
  <div class="field" id="skillConfig">
-  <div class="row">Skill 指南<span class="spacer"></span></div>
+  <div class="row">Skill<span class="spacer"></span></div>
   <div id="skillChoices">${skillChoices(a.skill_ids||[])}</div>
-  <small id="skillHint">Skill 由 Agent 绑定。运行时只加载已勾选且已启用的 Skill。</small>
  </div>
  <div class="field" id="mcpConfig">
- <div class="row">MCP 服务<span class="spacer"></span><button type="button" class="btn tiny" data-agent-add-mcp>${ico('Plus',14)}添加服务</button></div>
+ <div class="row">MCP 服务</div>
  <div id="mcpChoices">${mcpChoices(a.mcp_ids||[])}</div>
- <details ${a.mcp.length?'open':''}><summary>此 Agent 的自定义配置（JSON）</summary>
- <textarea class="input code" name="mcp" aria-label="自定义 MCP 配置" rows="4" placeholder='[{"name":"示例","command":"node.exe","args":["server.js"]}]'>${a.mcp.length?esc(JSON.stringify(a.mcp,null,2)):''}</textarea>
- <small>仅此 Agent 使用。参数按明文保存，请勿包含密钥。</small></details></div></div>`,
+ ${a.mcp?.length?`<div class="notice">此 Agent 还保留旧版私有 MCP 配置（${esc(a.mcp.map(s=>s.name).join('、'))}）。新服务请先在设置中添加，再回到这里勾选。勾选下方选项会移除旧配置。</div><label class="caption"><input type="checkbox" name="clear_legacy_mcp"> 移除旧版私有 MCP 配置</label>`:''}</div>
+ <div class="field">子 Agent${(()=>{const list=S.agents.filter(x=>x.id!==a.id);return list.length?checks(Object.fromEntries(list.map(x=>[x.id,x.name])),'child_agent_ids',a.child_agent_ids||[]):'<small>还没有其他 Agent。</small>'})()}<small>子 Agent 使用各自的模型、知识库和资源配置。系统会阻止绑定循环。</small></div>
+ <div class="field">工作流${(()=>{const list=S.flows.filter(x=>!x.archived);return list.length?checks(Object.fromEntries(list.map(x=>[x.id,x.name])),'flow_ids',a.flow_ids||[]):'<small>还没有可绑定的工作流。</small>'})()}<small>被绑定的工作流可由 Agent 按需调用，运行前会显示确认。</small></div></div>`,
  setup:el=>{
   const follow=$('[name=follow_modes]',el),manual=new Set(a.modes);
-  $('[data-agent-add-mcp]',el).onclick=async()=>{
-   const selected=$$('[name=mcp_ids]:checked',el).map(i=>i.value);
-   try{
-    const added=await mcpEditor();
-    if(added)$('#mcpChoices',el).innerHTML=mcpChoices([...selected,added.id])
-   }catch(e){$('.error-line',el).textContent=e.message}
-  };
   const addModel=$('[data-agent-add-model]',el);
   addModel.onclick=async()=>{
    const before=new Set(S.models.map(m=>m.id));
@@ -172,8 +167,9 @@ async function createAgent(kb='',agent=null,bindMcp=''){
    const local=$('[name=model_id]',el).value==='local';
    $('#modelHint',el).textContent=local?'本地摘录只返回命中原文，不使用生成模型或角色指令。添加模型后可生成回答。':'将问题、近六轮对话和相关材料发送给选定模型。';
    addModel.hidden=S.models.some(m=>m.type==='chat'&&m.id!=='local') || !local;
-    $('#toolFields',el).hidden=local;$('#mcpConfig',el).hidden=!$('[value=mcp]',el).checked
-    $('#skillConfig',el).hidden=!$('[value=skills]',el).checked
+   $('#toolFields',el).hidden=local;
+   $('#bindingHint',el).textContent=local?'本地摘录模型只返回知识库原文，不能调用 MCP、Skill、子 Agent 或工作流。请选择对话模型后再绑定。':'勾选后，该 Agent 可在桌面会话中调用对应资源。MCP 与工作流执行仍会请求本次确认。';
+   $$('#agentBindings input, #agentBindings textarea, #agentBindings button',el).forEach(item=>item.disabled=local)
   };
   el.addEventListener('change',sync);sync()
   if(bindMcp)requestAnimationFrame(()=>$('#mcpConfig',el).scrollIntoView({block:'nearest'}))
@@ -181,10 +177,9 @@ async function createAgent(kb='',agent=null,bindMcp=''){
  save:async f=>{
   let data=Object.fromEntries(f);data.id=a.id;data.kb_ids=f.getAll('kb_ids');data.modes=f.getAll('modes');data.tools=data.model_id==='local'?[]:f.getAll('tools');
   data.follow_modes=f.has('follow_modes');
-  data.mcp_ids=data.tools.includes('mcp')?f.getAll('mcp_ids'):[];
-   data.skill_ids=data.tools.includes('skills')?f.getAll('skill_ids'):[];
-  try{data.mcp=data.tools.includes('mcp')?JSON.parse(data.mcp.trim()||'[]'):[]}
-  catch{throw Error('自定义 MCP 配置的 JSON 格式不正确')}
+  data.mcp_ids=f.getAll('mcp_ids');data.skill_ids=f.getAll('skill_ids');
+  data.child_agent_ids=f.getAll('child_agent_ids');data.flow_ids=f.getAll('flow_ids');
+  if(f.has('clear_legacy_mcp'))data.mcp=[]
   return api('save_agent',data)
  }});
  if(result){

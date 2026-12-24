@@ -80,7 +80,7 @@ def _clean(value, label, size=255):
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise ValueError(f"{label}不能为空或包含空字符")
     value = value.strip()
-    if len(value) > size:
+    if size is not None and len(value) > size:
         raise ValueError(f"{label}最多允许 {size} 个字符")
     return value
 
@@ -669,7 +669,7 @@ class Knowledge:
             return []
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("检索结果数应为 1 到 100")
-        query = _clean(query, "查询", 32768)
+        query = _clean(query, "查询", None)
         terms = set(_terms(query, query=True))
         if not terms:
             return []

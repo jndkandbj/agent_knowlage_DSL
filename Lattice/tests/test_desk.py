@@ -70,7 +70,7 @@ class DesktopIntegration(unittest.TestCase):
     def test_shared_mcp_resolves_at_each_turn_and_preserves_custom_servers(self):
         shared = self.desk.call("save_mcp", dict(name="shared", command="node.exe", args=["a b.js"]))
         with fake_model(final(), final(), final()) as (cfg, records):
-            agent = self.model_agent(cfg, tools=["mcp"], mcp_ids=[shared["id"]])
+            agent = self.model_agent(cfg, tools=[], mcp_ids=[shared["id"]])
             self.assertEqual([s["name"] for s in agent["mcp"]], ["example"])
             self.assertEqual(self.desk.state()["mcp_servers"], [shared])
             with self.assertRaisesRegex(ValueError, "绑定"):
@@ -126,6 +126,67 @@ class DesktopIntegration(unittest.TestCase):
         skill("remove", version=next_version)
         self.assertFalse(target.exists())
         self.assertEqual(sidecar.read_text(), "keep")
+
+    def test_agent_resources_bind_independently_and_run_bound_agents_and_flows(self):
+        with fake_model(None) as (cfg, _):
+            skill = self.desk.call("skills", {"op": "save", "name": "review", "content": "# 复核\n检查结论"})
+            flow = self.desk.call("save_flow", {"name": "绑定流程", "script": "result = question.upper()"})
+            model = self.desk.call("save_model", dict(cfg, name="Agent 资源测试模型"))
+            child = self.desk.call("save_agent", dict(
+                name="子助手", model_id=model["id"], kb_ids=[self.kb], modes=MODES,
+                tools=[], mcp=[], mcp_ids=[], skill_ids=[skill["id"]]))
+            parent = self.desk.call("save_agent", dict(
+                name="协调助手", model_id=model["id"], kb_ids=[self.kb], modes=MODES,
+                tools=[], mcp=[], mcp_ids=[], skill_ids=[], child_agent_ids=[child["id"]],
+                flow_ids=[flow["id"]]))
+
+        with fake_model(action(("ask_agent", {"agent": child["id"], "prompt": "核对"})),
+                        action(("read_skill", {"name": "review"})), final("子 Agent 已完成"),
+                        action(("run_workflow", {"workflow": flow["id"], "question": "hello"})),
+                        final("父 Agent 已完成")) as (runtime_cfg, records):
+            model = self.desk.call("save_model", dict(runtime_cfg, id=model["id"],
+                                                       name="Agent 资源测试模型"))
+            parent = self.desk.call("save_agent", dict(parent, model_id=model["id"]))
+            self.assertEqual(parent["child_agent_ids"], [child["id"]])
+            self.assertEqual(parent["flow_ids"], [flow["id"]])
+            self.assertEqual(parent["mcp_ids"], [])
+            self.assertEqual(parent["skill_ids"], [])
+            self.assertEqual(child["skill_ids"], [skill["id"]])
+            with self.assertRaisesRegex(ValueError, "绑定"):
+                self.desk.call("remove", {"kind": "flow", "id": flow["id"]})
+            with self.assertRaisesRegex(ValueError, "子 Agent"):
+                self.desk.call("remove", {"kind": "agent", "id": child["id"]})
+
+            job = Job()
+            job.approve = lambda name, details: name == "run_workflow" and flow["id"] in details
+            answer = self.desk.chat({"agent_id": parent["id"], "question": "请委派核对并整理"}, job)
+            self.assertEqual(answer["answer"], "父 Agent 已完成")
+            self.assertIn("检查结论", records[2][2]["messages"][-1]["content"])
+            workflow_tool = next(tool["function"] for tool in records[3][2]["tools"]
+                                 if tool["function"]["name"] == "run_workflow")
+            self.assertEqual(workflow_tool["parameters"]["properties"]["workflow"]["enum"], [flow["id"]])
+            self.assertEqual(self.desk.call("run_detail", {"id": job.id})["result"], "HELLO")
+
+            # Binding data is validated against the current catalogs and cycles are rejected.
+            with self.assertRaisesRegex(ValueError, "循环"):
+                self.desk.call("save_agent", dict(child, child_agent_ids=[parent["id"]]))
+
+    def test_bound_workflow_executes_after_approval_without_project(self):
+        with fake_model(None) as (cfg, records):
+            flow = self.desk.call("save_flow", {"name": "文本整理", "script": "result = question.upper()"})
+            agent = self.model_agent(cfg, name="工作流助手", tools=[], mcp=[], mcp_ids=[], skill_ids=[],
+                                     flow_ids=[flow["id"]])
+        with fake_model(action(("run_workflow", {"workflow": flow["id"], "question": "hello"})),
+                        final("流程已完成")) as (cfg, records):
+            model = self.desk.call("save_model", dict(cfg, name="工作流调用模型"))
+            agent = self.desk.call("save_agent", dict(agent, model_id=model["id"]))
+            job = Job()
+            job.approve = lambda name, details: name == "run_workflow" and flow["id"] in details
+            result = self.desk.chat({"agent_id": agent["id"], "question": "整理文本"}, job)
+            self.assertEqual(result["answer"], "流程已完成")
+            self.assertIn("HELLO", self.desk.call("run_detail", {"id": job.id})["result"])
+            self.assertEqual(records[0][2]["tools"][0]["function"]["parameters"]["properties"]["workflow"]["enum"],
+                             [flow["id"]])
 
     def test_skill_sources_and_project_boundaries(self):
         data = dict(project=str(self.project), op="save", name="安全检查", content="示例")

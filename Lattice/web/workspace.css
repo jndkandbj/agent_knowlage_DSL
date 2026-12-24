@@ -19,8 +19,19 @@
 .footBinds:empty{display:none}
 #chatForm{margin:0;background:white;border:1px solid #d6dfda;box-shadow:0 3px 18px #1b442a0c,0 1px 4px #123b2211;padding:15px 14px 12px;border-radius:20px}
 #chatForm:focus-within{border-color:#9fcab8;box-shadow:0 6px 28px #18473210,0 2px 5px #1556370a}
+#chatForm.drag-over{border-color:#4b9e80;background:#f4fbf7}
 #question{resize:none;display:block;width:100%;padding:3px 6px;border:0;outline:0;background:transparent;min-height:68px;line-height:1.6;font-size:15px;max-height:25vh}
 #question::placeholder,.input::placeholder{color:#96a19b}
+.attachment-list{display:flex;flex-wrap:wrap;gap:7px;margin:1px 3px 8px}
+.attachment-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:5px 8px;border:1px solid #d9e6df;border-radius:9px;background:#f5faf7;color:#426156;font-size:12px}
+.attachment-chip img{width:34px;height:34px;object-fit:cover;border-radius:6px}
+.attachment-chip>svg{color:#278061;flex:none}
+.attachment-name{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attachment-remove{display:grid;place-items:center;width:22px;height:22px;border-radius:6px;color:#7f9188}
+.attachment-remove:hover{background:#e5f2eb;color:#b44835}
+.pending-attachments:empty{display:none}
+.attachment-help{color:#8a9890;font-size:11px;margin:0 3px 4px;line-height:1.45}
+.attach-button:disabled,.attachment-remove:disabled{opacity:.5;cursor:wait}
 .composeTools{gap:4px;margin-top:7px}
 .chatModelPick{max-width:44%;padding-right:5px;cursor:pointer}
 .chatModelPick select{min-width:0;max-width:100%;width:100%;border:0;background:transparent;text-overflow:ellipsis;cursor:pointer;outline-offset:3px}
@@ -43,6 +54,8 @@
 .agentOption .subline{display:block;margin-top:3px}
 #chatLog{display:flex;flex-direction:column;gap:27px;padding:30px 0}
 .userText{background:#edf3f0;border-radius:16px 16px 4px 16px;padding:11px 16px;max-width:84%;white-space:pre-wrap;overflow-wrap:anywhere;align-self:flex-end;line-height:1.75;font-size:15px;scroll-margin-top:22px}
+.userText>.attachment-list{margin:8px 0 0;justify-content:flex-end}
+.userText .attachment-chip{background:white}
 .replyHead{margin-bottom:13px}
 .replyHead .ib{opacity:.65}
 .replyHead .ib:hover{opacity:1}
