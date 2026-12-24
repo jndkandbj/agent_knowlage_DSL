@@ -132,7 +132,7 @@ async function importMcpZip(){
   const command=suggested.command||'';
   const args=(suggested.args||[]).join('\n');
   const result=await dialog({title:'导入 MCP 压缩包',width:600,
-   html:`<div class="notice">导入会保留 ZIP 内文件。Lattice 不会自动安装依赖或运行服务。
+   html:`<div class="notice">导入会保留 ZIP 内文件。智枢不会自动安装依赖或运行服务。
     检测到 ${suggested.total_files} 个文件${command?`，建议入口为 ${esc(command)} ${esc(args)}`:'，未能唯一识别入口，请填写启动方式'}。</div>
     ${input('服务名称','name',suggested.name||file.name.replace(/\.zip$/i,''),'例如项目工具','text',true)}
     ${input('启动程序','command',command,'Python、Node.js 或已安装的 .exe 程序','text',true)}
@@ -170,7 +170,7 @@ async function showSkills(){
  settingsPage('Skills','集中管理可供 Agent 选择的 Skill 指南。这里的启停会影响下一轮对话。',
   btn('new-skill','Plus','添加 Skill','primary'),
   `<div id="settingsList"><div class="caption">正在读取 Skills…</div></div>
-   <div class="settingsNote">${ico('ShieldCheck',16)}<span>Skill 独立保存在 Lattice 本地数据目录。设置页负责管理，Agent 编辑器负责选择绑定。</span></div>`);
+   <div class="settingsNote">${ico('ShieldCheck',16)}<span>Skill 独立保存在智枢本地数据目录。设置页负责管理，Agent 编辑器负责选择绑定。</span></div>`);
  const host=$('#settingsList');
  try{
   const listing=await api('skills',{op:'list'});

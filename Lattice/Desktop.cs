@@ -31,7 +31,7 @@ sealed class Desktop : Form {
         bool unique;
         using(var guard = new Mutex(true,probe ? "Local\\LatticeProbe" : "Local\\LatticeDesktop",out unique)){
             if (!unique) {
-                if (!probe) MessageBox.Show("Lattice 已在运行，请从任务栏切换到已有窗口。","Lattice");
+                if (!probe) MessageBox.Show("智枢已在运行，请从任务栏切换到已有窗口。","智枢");
                 return 1;
             }
             Application.Run(new Desktop());
@@ -40,7 +40,7 @@ sealed class Desktop : Form {
     }
 
     Desktop() {
-        Text="Lattice   ·   智能工作台";
+        Text="智枢   ·   智能工作台";
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         Size s = Screen.PrimaryScreen.WorkingArea.Size;
@@ -53,7 +53,7 @@ sealed class Desktop : Form {
         Shown += async delegate { await Start(); };
         FormClosing += delegate(object sender,FormClosingEventArgs e) {
             if(!probe && !quit && Text.Contains("运行中") && MessageBox.Show(
-                "关闭窗口会停止当前任务，仍要退出吗？","Lattice",MessageBoxButtons.YesNo)!=DialogResult.Yes) e.Cancel=true;
+                "关闭窗口会停止当前任务，仍要退出吗？","智枢",MessageBoxButtons.YesNo)!=DialogResult.Yes) e.Cancel=true;
         };
         FormClosed += delegate {
             quit = true;
@@ -69,7 +69,7 @@ sealed class Desktop : Form {
     void Failed(string message) {
         Environment.ExitCode=2;
         if(probe) File.WriteAllText(Path.Combine(home,"probe.txt"),message);
-        else MessageBox.Show(message,"Lattice 启动失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        else MessageBox.Show(message,"智枢启动失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);
         Close();
     }
     async Task Start(){
@@ -105,7 +105,7 @@ sealed class Desktop : Form {
             core.WebMessageReceived+=delegate(object s,CoreWebView2WebMessageReceivedEventArgs e){
                 if(!e.Source.StartsWith(origin,StringComparison.Ordinal)) return;
                 string msg=e.TryGetWebMessageAsString();
-                if(msg=="busy" || msg=="idle") Text="Lattice   ·   智能工作台"+(msg=="busy" ? "   ·   运行中" : "");
+                if(msg=="busy" || msg=="idle") Text="智枢   ·   智能工作台"+(msg=="busy" ? "   ·   运行中" : "");
                 if(msg=="folder") using(var picker=new FolderBrowserDialog()){
                     picker.Description="选择当前会话的项目目录";
                     picker.ShowNewFolderButton=false;

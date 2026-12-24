@@ -99,9 +99,9 @@ Skill 独立保存在 `%LOCALAPPDATA%\LatticeDesk\skills`。设置页负责资�
 
 ## 离线验证
 
-在 Lattice 源码目录运行以下命令。离线接口测试使用本机模拟服务或模拟响应，命令、Git 与 MCP 使用临时项目。设置页测试覆盖 MCP 共享绑定、ZIP 导入、启停、删除保护，以及 Skills 的导入、编辑、预览、启停和窄窗口布局。界面测试需要 Node.js、Playwright 和 Microsoft Edge。
+在智枢源码目录运行以下命令。离线接口测试使用本机模拟服务或模拟响应，命令、Git 与 MCP 使用临时项目。设置页测试覆盖 MCP 共享绑定、ZIP 导入、启停、删除保护，以及 Skills 的导入、编辑、预览、启停和窄窗口布局。界面测试需要 Node.js、Playwright 和 Microsoft Edge。
 
-已向 TK API 的主线路（https://ai.tkapi.site/v1）及服务商提供的国内线路（https://tkapi.cc.cd/v1）发送真实请求。启用密钥后，两条线路的模型清单接口均返回 HTTP 200。主线路上 gpt-6 和 gpt-5.3-codex-spark 的流式 Chat Completions 请求返回 Cloudflare HTTP 502 / origin_bad_gateway，非流式 Chat Completions、非流式 Responses API 及关闭进程代理后重试也返回 502。国内线路的 Chat Completions 请求同样返回 502。服务商备用线路（https://svip.tkapi.site/v1）的 Chat Completions 请求也返回 HTTP 502，由 nginx 返回 JSON 错误 upstream_error / Upstream request failed。后续测试了服务商模型清单中的 gpt-5.5，该型号仍返回 Cloudflare 502。随后按测试密钥所分配的 Codex 快速通道，将请求型号更换为 gpt-6.3-astra，最小请求成功返回 OK。Lattice 应用内的连接测试也显示成功，保存修正后的模型配置后，新建对话实测回复 OK。此前 502 现象与 gpt-6、gpt-5.5 等型号有关，当前配置 gpt-6.3-astra 已通过真实聊天验证。
+已向 TK API 的主线路（https://ai.tkapi.site/v1）及服务商提供的国内线路（https://tkapi.cc.cd/v1）发送真实请求。启用密钥后，两条线路的模型清单接口均返回 HTTP 200。主线路上 gpt-6 和 gpt-5.3-codex-spark 的流式 Chat Completions 请求返回 Cloudflare HTTP 502 / origin_bad_gateway，非流式 Chat Completions、非流式 Responses API 及关闭进程代理后重试也返回 502。国内线路的 Chat Completions 请求同样返回 502。服务商备用线路（https://svip.tkapi.site/v1）的 Chat Completions 请求也返回 HTTP 502，由 nginx 返回 JSON 错误 upstream_error / Upstream request failed。后续测试了服务商模型清单中的 gpt-5.5，该型号仍返回 Cloudflare 502。随后按测试密钥所分配的 Codex 快速通道，将请求型号更换为 gpt-6.3-astra，最小请求成功返回 OK。智枢应用内的连接测试也显示成功，保存修正后的模型配置后，新建对话实测回复 OK。此前 502 现象与 gpt-6、gpt-5.5 等型号有关，当前配置 gpt-6.3-astra 已通过真实聊天验证。
 
 已通过界面将模型配置更新为“TK API · GPT-6.3 Astra”（模型 ID：gpt-6.3-astra），密钥继续使用 Windows DPAPI 加密保存。该配置被一个 Agent 使用，应用内真实对话已回复 OK。
 

@@ -48,7 +48,7 @@ function drawRail(){
  const nav=[['chat','SquarePen','新对话'],['agents','Bot','Agent 管理'],['knowledge','Library','知识库'],['flows','Workflow','工作流'],['channels','MessagesSquare','消息渠道']];
  const active=['mcp','skills'].includes(view)?'models':view;
  const item=([key,icon,label])=>`<button class="navbtn ${active===key&&!(key==='chat'&&current)?'active':''}" data-act="nav" data-id="${key}" title="${label}">${ico(icon,18)}<span>${label}</span>${key==='chat'?'<kbd>Ctrl N</kbd>':''}</button>`;
- rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>Lattice</span>${ib('rail',rail.classList.contains('small')?'PanelLeftOpen':'PanelLeftClose','收起或展开侧栏')}</div>
+ rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>智枢</span>${ib('rail',rail.classList.contains('small')?'PanelLeftOpen':'PanelLeftClose','收起或展开侧栏')}</div>
  <nav>${nav.map(item).join('')}</nav>
  <div class="historyHead">最近对话${ib('search-threads','Search','查找对话')}</div>
  <div class="history">${S.threads.map(t=>`<div class="hitem ${t.id===current&&view==='chat'?'current':''}"><button class="open elide" data-act="thread" data-id="${t.id}" title="${esc(t.agent_name+' · '+t.title)}">${esc(t.title)}</button>${ib('del-thread','Trash2','删除对话',t.id,'danger')}</div>`).join('')||'<div class="hist-empty">对话会保存在本机</div>'}</div>

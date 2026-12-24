@@ -68,7 +68,7 @@ function showLauncher(){
  rail.hidden=true;
  main.className='launcher';
  main.innerHTML=`<section class="card">
-   <div class="row"><img src="logo.svg" width="30" height="30" alt=""><strong>Lattice 智能工作台</strong></div>
+   <div class="row"><img src="logo.svg" width="30" height="30" alt=""><strong>智枢智能工作台</strong></div>
    <h1>请双击 Lattice.exe 启动</h1>
    <p>你打开了界面文件 index.html。浏览器无法通过这个文件启动本地服务。</p>
    <p>在文件资源管理器中打开 <strong>Lattice-Windows</strong> 文件夹，双击 <strong>Lattice.exe</strong>。也可以将下面的路径粘贴到资源管理器地址栏，按回车启动。</p>

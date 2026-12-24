@@ -1,4 +1,4 @@
-# Lattice 知识库
+# 智枢知识库
 
 ## 选择检索方式
 
@@ -32,7 +32,7 @@
 
 **变更库的检索方式后，绑定它的 Agent 的旧对话会变为只读。** 可以查看原有引用，请新建对话继续。删除文档会清除其分块、页面、页面历史和关系，包括已关闭方式下的数据。删除整个库前须先解除所有 Agent 绑定。
 
-## 在 Lattice 源码目录试用
+## 在智枢源码目录试用
 
 `knowledge.py` 将原文、Wiki 页面、文档分块与实体关系保存在同一个本地 SQLite 文件里。各检索结果都带 `kb_id`、`doc_id` 和原文字符位置 `start`、`end`，便于回到原文核对。
 
@@ -90,4 +90,4 @@ store.close()
 
 ## 验证
 
-在 Lattice 目录执行 `python -m unittest discover -s tests -p test_knowledge.py -v`。测试使用临时数据库和本地模拟响应，不访问任何真实的向量服务。
+在智枢目录执行 `python -m unittest discover -s tests -p test_knowledge.py -v`。测试使用临时数据库和本地模拟响应，不访问任何真实的向量服务。
