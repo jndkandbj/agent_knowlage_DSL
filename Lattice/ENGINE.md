@@ -41,7 +41,7 @@
 
 ## 连接失败排查
 
-模型请求统一发送应用标识 `User-Agent: Lattice/0.2`。连接测试失败时会展示经过密钥脱敏和长度限制的服务端错误代码及说明，不会显示完整网页、响应头或请求地址。
+模型请求统一发送应用标识 `User-Agent: Lattice/0.3`。连接测试失败时会展示经过密钥脱敏和长度限制的服务端错误代码及说明，不会显示完整网页、响应头或请求地址。
 
 - 出现 `API_KEY_DISABLED` 表示服务商已停用密钥。请在对应服务商控制台启用密钥或更换可用密钥，修改模型 ID 无法解决此错误。
 - 出现 `Cloudflare 1010` 表示服务拒绝客户端标识。请联系服务商检查访问防护规则。
@@ -62,9 +62,9 @@
 
 远程模型要求 HTTPS，回环地址允许 HTTP。请使用不含账号、查询参数或片段的最终地址，模型请求不跟随重定向。密钥由当前 Windows 账号通过 DPAPI 加密保存，用于对应服务的认证。编辑模型时，若已有密钥且地址和协议均未改动，密钥框留空会沿用原值。更换地址或协议时须重新填写密钥或明确清空。
 
-## 项目工具
+## Agent 工具和资源
 
-先给 Agent 勾选需要的工具，再在本机对话选择项目目录。未选择项目时仅问答。脚本通过 ask 调用 Agent 和外部消息渠道均不启用项目工具。
+本机文件读写、Git 和 PowerShell 需要在对话中选择项目目录。未选择项目时，Agent 仍可以使用已经绑定的 MCP、Skill、子 Agent 和工作流。工作流脚本通过 `ask()` 调用 Agent，以及外部消息渠道，都不会开放这些工具。
 
 | 授权 | 可执行的操作 | 审批 |
 | --- | --- | --- |
@@ -72,42 +72,34 @@
 | 文件写入 | 创建或完整替换 UTF-8 文件 | 每次展示目标路径与完整内容 |
 | Git | 查看所选目录状态、未暂存或暂存差异 | 每次展示命令 |
 | 终端 | PowerShell 7 或 Windows PowerShell | 每次展示完整命令 |
-| Skills | 列出技能，读取技能指南 | 选定项目后可自动读取 |
-| MCP | 查询工具清单、调用配置服务的指定工具 | 每次展示程序和参数 |
+| Skills | 列出已绑定的 Skill，读取指南及 UTF-8 附属资料 | 读取内容会发送给模型 |
+| MCP | 查询工具清单、调用已绑定服务的指定工具 | 每次展示程序、参数和调用内容 |
 
 文件读写上限为 1 MiB。自动文件工具会略过跳转目录、链接、常见私密路径和 SQLite 文件。除非你愿意把相关内容发给所选模型，否则不要授权读取含私密资料的项目。**终端、Git 与 MCP 以当前 Windows 账号运行，可以访问项目外资源。** 请核对每次审批的实际内容。拒绝审批不会执行对应操作。终止任务无法撤销已完成的写入或外部操作。
 
-## 管理项目 Skills
+在 Agent 编辑器的 **Agent 可用资源** 中分别勾选知识库、MCP 服务、Skill、子 Agent 和工作流。绑定 MCP 或 Skill 会自动提供对应工具，不需要再勾选旧版的项目工具开关。MCP 查询和调用会逐次确认，工作流运行也会确认。子 Agent 使用自己的模型、知识库和资源配置，系统会阻止循环绑定。
 
-进入 **设置 → Skills**，填写项目的绝对路径，或在桌面窗口中浏览文件夹。可搜索、新建、导入 Markdown、预览和编辑指南，也可逐项启停。新指南保存到 `.agents/skills/名称/SKILL.md`。文件限 UTF-8 文本，最多 1 MiB。保存或删除时会检查文件版本，外部编辑后请先刷新。
+## 管理 Skills
 
-技能按项目目录下的 `.agents/skills/名称/SKILL.md` 和 `skills/名称/SKILL.md` 查找。同名指南优先使用前者中已启用的版本。停用状态按项目保存在当前本机工作区，只影响 Lattice 的 `list_skills` 和 `read_skill` 工具，文件仍可被其他文件工具读取。删除操作仅删除选中的 `SKILL.md`，目录中的脚本和资料会保留。
+进入 **设置 → Skills**，可搜索、新建、导入 Markdown 或 Skill ZIP、预览、编辑和逐项启停 Skill。每个 Skill 必须包含一个 UTF-8 编码的 `SKILL.md`，文件最多 1 MiB。Skill ZIP 可以同时携带 `references` 等附属文件，导入时会一起保留。Skill ZIP 和 MCP ZIP 的压缩包最多 12 MiB，解压总计最多 64 MiB，单个文件最多 16 MiB。
 
-给 Agent 勾选 **项目工具 → Skills**，再在对话中选择对应项目。设置页选择项目只用于管理指南，不会切换对话项目。指南文本会传给模型，技能没有单独的执行权限。
+Skill 独立保存在 `%LOCALAPPDATA%\LatticeDesk\skills`。设置页负责资源管理，Agent 编辑器负责绑定使用者。新建或导入的 Skill 不会自动授予任何 Agent，绑定后对话模型才可以通过 `list_skills` 和 `read_skill` 读取它。Skill 指南会传给模型，Skill 本身没有额外执行权限。
+
+删除前需要解除所有 Agent 绑定。停用 Skill 后，绑定的 Agent 不再读取它，文件会保留。外部编辑后请先刷新，保存和删除会检查文件版本。
 
 ## 配置本机 MCP
 
-进入 **设置 → MCP** 可统一管理共享服务。点击 **添加服务**，填写名称、启动程序和启动参数，每行一个参数。可按名称、命令或 Agent 搜索，编辑、启停，或点击 **绑定 Agent** 打开 Agent 编辑器，保存后完成绑定。也可在 Agent 的 **项目工具 → MCP** 中勾选服务。
+进入 **设置 → MCP** 可统一管理共享服务。点击 **添加服务**，填写名称、启动程序和启动参数，每行一个参数，也可以导入 MCP ZIP。导入时会探测 `server.py`、`main.py`、`server.js`、`index.js` 或 `package.json` 的 `main`，请核对启动程序和参数。导入不会自动安装依赖或运行服务。可按名称、命令或 Agent 搜索，编辑、启停，或点击 **绑定 Agent** 打开 Agent 编辑器，保存后完成绑定。也可以在 Agent 编辑器的 **Agent 可用资源 → MCP 服务** 中勾选服务。
 
-共享服务的修改与启停会从下一轮对话起应用到所有绑定的 Agent。服务下方列出使用者，点击 Agent 名称可调整或解除绑定。删除配置会保留本机程序，已绑定的服务需要先解除绑定。原有 Agent 专用 JSON 配置保留，可从 MCP 页的 **Agent 专用配置** 或 Agent 编辑器进入管理。
+共享服务的修改与启停会从下一轮对话起应用到所有绑定的 Agent。服务下方列出使用者，点击 Agent 名称可调整或解除绑定。删除配置会保留本机程序和导入的目录，已绑定的服务需要先解除绑定。旧版 Agent 专用 JSON 配置会保留以兼容旧数据，新建服务应使用共享 MCP 管理。
 
-服务必须已经安装，并支持标准输入输出的逐行 JSON-RPC 协议。若需要 Agent 专用配置，可在 Agent 编辑器展开 **此 Agent 的自定义配置（JSON）**，路径须换成你自己的程序和脚本。
-
-~~~json
-[
-  {
-    "name": "project-tools",
-    "command": "node.exe",
-    "args": ["C:\\Tools\\project-tools\\server.js"]
-  }
-]
-~~~
+服务必须已经安装，并支持标准输入输出的逐行 JSON-RPC 协议。仅支持本机 stdio MCP。旧版 Agent 专用 JSON 配置会保留以兼容旧数据。
 
 每次授权后启动独立进程，完成握手并调用 tools/list 或 tools/call。启动参数在本机配置和审批窗口中可见，请勿在参数中写入账号密钥。请使用 .exe 可执行程序和独立参数，不支持批处理文件、HTTP MCP 和需要多次调用共享进程状态的服务。
 
 ## 离线验证
 
-在 Lattice 源码目录运行以下命令。离线接口测试使用本机模拟服务或模拟响应，命令、Git 与 MCP 使用临时项目。新增设置页测试覆盖 MCP 共享绑定、启停、删除保护，以及项目 Skills 的导入、编辑、预览、启停和窄窗口布局。界面测试需要 Node.js、Playwright 和 Microsoft Edge。
+在 Lattice 源码目录运行以下命令。离线接口测试使用本机模拟服务或模拟响应，命令、Git 与 MCP 使用临时项目。设置页测试覆盖 MCP 共享绑定、ZIP 导入、启停、删除保护，以及 Skills 的导入、编辑、预览、启停和窄窗口布局。界面测试需要 Node.js、Playwright 和 Microsoft Edge。
 
 已向 TK API 的主线路（https://ai.tkapi.site/v1）及服务商提供的国内线路（https://tkapi.cc.cd/v1）发送真实请求。启用密钥后，两条线路的模型清单接口均返回 HTTP 200。主线路上 gpt-6 和 gpt-5.3-codex-spark 的流式 Chat Completions 请求返回 Cloudflare HTTP 502 / origin_bad_gateway，非流式 Chat Completions、非流式 Responses API 及关闭进程代理后重试也返回 502。国内线路的 Chat Completions 请求同样返回 502。服务商备用线路（https://svip.tkapi.site/v1）的 Chat Completions 请求也返回 HTTP 502，由 nginx 返回 JSON 错误 upstream_error / Upstream request failed。后续测试了服务商模型清单中的 gpt-5.5，该型号仍返回 Cloudflare 502。随后按测试密钥所分配的 Codex 快速通道，将请求型号更换为 gpt-6.3-astra，最小请求成功返回 OK。Lattice 应用内的连接测试也显示成功，保存修正后的模型配置后，新建对话实测回复 OK。此前 502 现象与 gpt-6、gpt-5.5 等型号有关，当前配置 gpt-6.3-astra 已通过真实聊天验证。
 

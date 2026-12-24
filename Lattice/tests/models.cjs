@@ -12,7 +12,7 @@ const server=http.createServer(async (req,res)=>{
  try {
   assert.equal(req.method,'POST');
   assert.equal(req.headers.authorization,'Bearer mock-local-only');
-  assert.equal(req.headers['user-agent'],'Lattice/0.2');
+  assert.equal(req.headers['user-agent'],'Lattice/0.3');
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
   const raw=Buffer.concat(chunks);

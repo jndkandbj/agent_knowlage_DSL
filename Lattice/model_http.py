@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 
-USER_AGENT = "Lattice/0.2"
+USER_AGENT = "Lattice/0.3"
 MAX_ERROR_BYTES = 8192
 _MAX_ERROR_TEXT = 900
 _HINTS = {
