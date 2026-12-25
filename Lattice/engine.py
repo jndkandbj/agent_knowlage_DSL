@@ -412,6 +412,7 @@ _TOOLS = {
                  ("server", "name", "arguments")),
     "ask_agent": ("agents", "向当前 Agent 明确绑定的子 Agent 提问。", ("agent", "prompt")),
     "run_workflow": ("workflows", "运行当前 Agent 明确绑定的工作流，运行前需确认。", ("workflow", "question")),
+    "search_knowledge": ("knowledge", "在当前 Agent 已绑定的知识库内补充检索。返回固定来源编号，请据此引用。", ("query",)),
 }
 _PARAM_TYPES = {"staged": "boolean", "start_line": "integer"}
 
@@ -657,24 +658,24 @@ def _program(command):
 
 
 @contextlib.contextmanager
-def _process(argv, root, cancelled, mcp=False):
+def _process(argv, root, cancelled):
     """A single subprocess with bounded output and wall time. No shell expansion."""
     _check(cancelled)
     env = _environment()
     env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
     with subprocess.Popen(argv, cwd=root, env=env, shell=False,
-                          stdin=subprocess.PIPE if mcp else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if mcp else subprocess.STDOUT,
+                          stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                           start_new_session=os.name != "nt") as proc:
         output = queue.Queue(maxsize=64)
         stopped = threading.Event()
-        deadline = time.monotonic() + (45 if mcp else 90)
+        deadline = time.monotonic() + 90
 
         def reader():
             try:
                 while not stopped.is_set():
-                    data = proc.stdout.readline(_MAX_FILE + 1) if mcp else proc.stdout.read1(8192)
+                    data = proc.stdout.read1(8192)
                     while not stopped.is_set():
                         try:
                             output.put(data, timeout=0.2)
@@ -694,7 +695,7 @@ def _process(argv, root, cancelled, mcp=False):
                 try:
                     data = output.get(timeout=0.12)
                     if len(data) > _MAX_FILE:
-                        raise ValueError("MCP 数据过大")
+                        raise ValueError("工具数据过大")
                     return data
                 except queue.Empty:
                     pass
@@ -732,48 +733,13 @@ def _command(argv, root, cancelled):
     return f"退出码 {code}\n" + data.decode("utf-8", errors="replace")
 
 
-def _mcp(argv, root, cancelled, name=None, arguments=None):
-    with _process(argv, root, cancelled, mcp=True) as (proc, receive):
-        def send(payload):
-            raw = _json({"jsonrpc": "2.0", **payload}).encode() + b"\n"
-            if len(raw) > 48_000:
-                raise ValueError("MCP 请求过大")
-            proc.stdin.write(raw)
-            proc.stdin.flush()
-
-        def request_rpc(idx, method, params):
-            send({"id": idx, "method": method, "params": params})
-            for _ in range(80):
-                line = receive()
-                if not line:
-                    raise ValueError("MCP 服务提前退出")
-                response = json.loads(line)
-                if not isinstance(response, dict):
-                    raise ValueError("无效 MCP 响应")
-                if response.get("method"):
-                    if "id" in response:
-                        data = ({"result": {}} if response["method"] == "ping" else
-                                {"error": {"code": -32601, "message": "Unsupported method"}})
-                        send({"id": response["id"], **data})
-                    continue
-                if response.get("id") == idx:
-                    if "error" in response:
-                        raise ValueError("MCP 服务返回错误")
-                    return response.get("result")
-            raise ValueError("MCP 通知过多")
-
-        request_rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                     "clientInfo": {"name": "Lattice", "version": "1.0"}})
-        send({"method": "notifications/initialized"})
-        if name is None:
-            reply = request_rpc(2, "tools/list", {})
-        else:
-            reply = request_rpc(2, "tools/call", {"name": name, "arguments": arguments})
-        return _json(reply)
-
-
 def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, configured_skills,
              delegations):
+    if name == "search_knowledge":
+        callback = delegations.get(name)
+        if not callback:
+            raise ValueError("当前 Agent 没有可检索的知识库")
+        return callback(args["query"])
     if name == "list_files":
         entries = _entries(root, _path(root, args["path"]), cancelled)
         return "\n".join(sorted(p.name + ("/" if p.is_dir() else "") for p in entries)) or "空目录"
@@ -832,23 +798,31 @@ def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, con
         return _command(argv, root, cancelled)
     if name in ("mcp_list", "mcp_call"):
         server = servers[args["server"]]
-        params = server.get("args", [])
-        if not isinstance(params, list) or not all(isinstance(v, str) and "\0" not in v for v in params):
-            raise ValueError("MCP 启动参数须为字符串数组")
-        argv = [_program(server.get("command")), *params]
-        detail = f"{warning}\n\nMCP 服务 {_json(args['server'])}\n启动程序与参数 {_json(argv)}"
-        service_root = server.get("cwd") or root
-        if not isinstance(service_root, (str, Path)) or not Path(service_root).is_dir():
-            raise ValueError("MCP 服务工作目录不存在")
-        detail += f"\n工作目录 {Path(service_root).resolve()}"
+        transport = server.get('transport', 'stdio')
+        detail = f"MCP 服务 {_json(args['server'])}\n传输方式 {transport}"
+        if transport == 'stdio':
+            params = server.get('args', [])
+            if not isinstance(params, list) or not all(isinstance(v, str) and '\0' not in v for v in params):
+                raise ValueError('MCP 启动参数须为字符串数组')
+            argv = [_program(server.get('command')), *params]
+            service_root = server.get('cwd') or root
+            if not isinstance(service_root, (str, Path)) or not Path(service_root).is_dir():
+                raise ValueError('MCP 服务工作目录不存在')
+            detail += f"\n{warning}\n启动程序与参数 {_json(argv)}\n工作目录 {Path(service_root).resolve()}"
+        else:
+            from mcp_runtime import remote_url
+            detail += '\n服务地址 ' + remote_url(server.get('url')) + '\n调用参数会发送给该 MCP 服务。'
+        callback = delegations.get('_mcp')
+        if not callback:
+            raise ValueError('MCP 连接管理器未初始化')
         if name == "mcp_list":
             confirm(detail + "\n查询工具清单 tools/list")
-            return _mcp(argv, Path(service_root), cancelled)
+            return callback(server, cancelled=cancelled)
         parameters = json.loads(args["arguments"])
         if not isinstance(parameters, dict) or not args["name"]:
             raise ValueError("请提供 MCP 工具名称和 JSON 对象")
         confirm(detail + f"\n调用工具 {_json(args['name'])}\n参数 {_json(parameters)}")
-        return _mcp(argv, Path(service_root), cancelled, args["name"], parameters)
+        return callback(server, args['name'], parameters, cancelled=cancelled)
     if name == "ask_agent":
         callback = delegations.get(name)
         if not callback:

@@ -1,7 +1,6 @@
 """Loopback transport for the local web browser session."""
 import argparse
 import json
-import os
 from pathlib import Path
 import secrets
 import sys
@@ -10,9 +9,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from desk import Desk
 from storage import dump
+from data_safety import Backups, Location, default_home
 
 WEB = Path(__file__).resolve().parent / "web"
-DATA = Path(os.getenv("LOCALAPPDATA", Path.home())) / "LatticeDesk"
+DATA = default_home()
 
 
 class Api(ThreadingHTTPServer):
@@ -83,24 +83,61 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data", type=Path, default=DATA)
+    parser.add_argument('--data', type=Path, help='显式选择现有数据目录，必须使用绝对路径')
+    parser.add_argument('--init-data', action='store_true', help='确认在 --data 指定的空目录创建全新数据')
+    parser.add_argument('--list-backups', action='store_true', help='离线列出本数据目录的备份')
+    parser.add_argument('--restore', metavar='BACKUP_ID', help='离线从指定备份恢复')
+    parser.add_argument('--confirm-restore', action='store_true', help='明确确认离线恢复会替换当前数据')
     parser.add_argument("--desktop", action="store_true")
     args = parser.parse_args()
-    desk = Desk(args.data, demo_resources=True)
-    with Api(desk) as server:
-        print(server.url, flush=True)
-        if args.desktop:
-            def watch():
-                sys.stdin.readline()
-                server.shutdown()
-            threading.Thread(target=watch, daemon=True).start()
-        try:
-            server.serve_forever(.15)
-        except KeyboardInterrupt:
-            pass
-        finally:
+    if args.init_data and args.data is None:
+        parser.error('--init-data 必须与 --data 一起使用')
+    if args.restore and not args.confirm_restore:
+        parser.error('恢复会替换当前数据，请增加 --confirm-restore 明确确认')
+    location = None
+    backups = None
+    desk = None
+    try:
+        location = Location(args.data, initialize=args.init_data, recovery=bool(args.restore or args.list_backups))
+        backups = Backups(location.home, identity=location.identity)
+        if args.list_backups:
+            print(dump(backups.status()), flush=True)
+            return
+        if args.restore:
+            result = backups.restore_offline(args.restore)
+            location.commit()
+            print(dump(result), flush=True)
+            return
+        backups.before_open()
+        desk = Desk(location.home, demo_resources=True, data_manager=backups)
+        location.commit()
+        backups.start()
+        print(f'数据目录 {location.home}', file=sys.stderr, flush=True)
+        print(f'备份目录 {backups.root}', file=sys.stderr, flush=True)
+        if not location.is_default:
+            print('当前显式使用自定义数据目录，默认工作区未改变', file=sys.stderr, flush=True)
+        with Api(desk) as server:
+            print(server.url, flush=True)
+            if args.desktop:
+                def watch():
+                    sys.stdin.readline()
+                    server.shutdown()
+                threading.Thread(target=watch, daemon=True).start()
+            try:
+                server.serve_forever(.15)
+            except KeyboardInterrupt:
+                pass
+    except (ValueError, OSError) as exc:
+        print(f'无法启动智枢。{exc}', file=sys.stderr, flush=True)
+        return 1
+    finally:
+        if backups:
+            backups.close()
+        if desk:
             desk.close()
+        if location:
+            location.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -74,7 +74,7 @@ async function showChat(newAnswer=false){
  const suggestions=demo?['星桥项目何时开始内测？','检索服务的验收标准是什么？','星桥项目依赖哪些服务？']:[];
  const knowledge=agent.kb_ids.map((k,i)=>`<button class="binding" data-act="kb-open" data-id="${k}">${ico('BookOpen',15)} <span class="elide">${esc(names[i])}</span>${ico('ArrowUpRight',13)}</button>`).join('');
  main.innerHTML=`<header class="top chat-top"><button class="agentSwitch" data-act="pick-agent">${avatar(agent,true)}<b class="elide">${esc(agent.name)}</b>${ico('ChevronDown',15)}</button>
- <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="spacer"></div>${a?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</header>
+ <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="spacer"></div>${ib('chat-preferences','BookOpenText','个人偏好')}${t?ib('chat-context','FileText','对话摘要')+ib('chat-runs','History','运行记录',t.id):''}${a?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</header>
  <div class="chat-body ${t?'':'fresh'}"><div class="chat-scroll"><div id="chatLog" class="chat-width"></div></div>
  ${t?'':`<section class="welcome chat-width"><div class="welcomeIcon">${ico(agent.kb_ids.length?'BookOpenText':'Sparkles',32)}</div>
  <h1>${newTitle}</h1>
@@ -171,11 +171,14 @@ async function showChat(newAnswer=false){
   const log=$('#chatLog'),area=$('.chat-scroll');
   log.insertAdjacentHTML('beforeend',`<div class="userText"><span>${esc(question)}</span>${attachmentListMarkup(outgoingAttachments)}</div><article class="assistantReply"><div class="replyHead">${avatar(agent,true)}<strong>${esc(agent.name)}</strong><span id="progress" class="hint">处理中…</span></div><div id="toolsLog"></div><div class="markdown" id="pending"></div><div id="citations"></div></article>`);
   area.scrollTop=area.scrollHeight;
-  let output='';
+  let output='',liveThread=current;
   try{
    const result=await runJob('chat',data,(kind,v)=>{
     const stick=area.scrollHeight-area.scrollTop-area.clientHeight<110;
     if(kind==='delta'){output+=v;$('#pending').innerHTML=md(output)}
+    if(kind==='chat_run')liveThread=v.thread_id;
+    if(kind==='context')$('#progress').textContent=v.status==='summarizing'?'正在压缩较早对话…':`历史 ${v.history_messages} 条${v.has_summary?' · 含摘要':''}`;
+    if(kind==='mcp')$('#progress').textContent='MCP · '+({connecting:'连接中…',connected:'已连接',closed:'已关闭',error:'连接异常',cleanup_error:'关闭连接超时'}[v.status]||v.status);
     if(kind==='tool')$('#toolsLog').insertAdjacentHTML('beforeend',toolLine(v));
     if(kind==='sources'&&v.length)$('#citations').innerHTML=showRefs(v);
     if(stick)area.scrollTop=area.scrollHeight
@@ -183,6 +186,7 @@ async function showChat(newAnswer=false){
    pendingAttachments=[];current=result.thread_id;await refresh();if(view==='chat'&&current===result.thread_id)await showChat(true)
   }catch(err){
    $('#progress').textContent='';$('#pending').insertAdjacentHTML('beforeend',`<div class="error-line">${esc(err.message)}</div>`);
+   if(liveThread){await refresh();$('#pending').insertAdjacentHTML('beforeend',btn('chat-runs','History','查看本次运行记录','tiny',liveThread))}
    $$('#progress,#pending,#toolsLog,#citations',log).forEach(el=>el.removeAttribute('id'));
    if(modelSelect)modelSelect.disabled=false;
    q.disabled=false;q.value=question;q.oninput();setAttachmentControls(false);$('#send').hidden=false;$('#stop').hidden=true;
@@ -197,6 +201,30 @@ function bindFolderPicker(el){
  bridge.addEventListener('message',handler);
  el.onclose=()=>bridge.removeEventListener('message',handler);
  $('#browse',el).onclick=()=>bridge.postMessage('folder')
+}
+
+async function editPreferences(){
+ const value=await api('preferences',{});
+ await dialog({title:'个人偏好',html:`<p>保存在本机，应用于浏览器里的对话。请勿填写密钥。外部消息渠道和工作流不会自动使用这些偏好。</p><label class="field">偏好与长期要求<textarea class="input" name="text" rows="10" maxlength="6000">${esc(value.text||'')}</textarea></label>`,save:f=>api('preferences',{text:f.get('text')})})
+}
+async function editChatContext(){
+ if(!current)return;
+ const id=current,value=await api('context',{id});
+ await dialog({title:'对话摘要',width:700,html:`<p>上下文接近预算时，会额外请求当前模型压缩较早对话。原始聊天记录保留。图片摘要无法保留完整视觉细节。</p><p class="caption">摘要版本 ${Number(value.version||0)} · 已覆盖消息序号 ${Number(value.covered_seq||0)}。清空后下轮会重新读取历史并按需摘要。</p><label class="field">可编辑摘要<textarea class="input" name="summary" rows="12" maxlength="12000">${esc(value.summary||'')}</textarea></label>`,save:f=>api('save_context',{id,version:value.version||0,summary:f.get('summary')})})
+}
+const chatRunStates={running:'运行中',done:'完成',error:'失败',cancelled:'已停止',interrupted:'意外中断'};
+function runUsageMarkup(events){
+ const rows=events.filter(([k])=>k==='usage').map(([,v])=>v);
+ const count=v=>v==null?'未知':Number(v).toLocaleString();
+ return rows.length?`<details class="runIn" open><summary>模型报告用量 · ${rows.length} 次请求</summary><p class="caption">未报告的用量显示为未知。上下文预算使用估算值，二者可能不同。摘要会产生额外请求。</p>${rows.map(v=>`<div class="logline">${esc(v.provider||'')} · ${v.purpose==='summary'?'摘要':'回答'} · 输入 ${count(v.input_tokens)} · 输出 ${count(v.output_tokens)} · 合计 ${count(v.total_tokens)}</div>`).join('')}</details>`:'<p class="caption">没有模型报告用量。</p>'
+}
+async function showChatRuns(id){
+ const rows=await api('chat_runs',{id});
+ await dialog({title:'对话运行记录',width:830,ok:'关闭',cancel:'',html:rows.map(r=>{
+  const events=r.events||[],elapsed=r.elapsed_ms??(r.ended?r.ended-r.started:null);
+  const details=events.filter(([k])=>k!=='usage').map(([k,v])=>k==='tool'?toolLine(v):`<div class="logline">${esc(k)} · ${esc(JSON.stringify(v))}</div>`).join('');
+  return `<details class="runIn"><summary>${esc(chatRunStates[r.status]||r.status)} · ${esc(new Date(r.started).toLocaleString())} · ${elapsed==null?'耗时未知':(elapsed/1000).toFixed(2)+' 秒'}</summary><p class="caption">运行 ${esc(r.id)}</p>${r.error?`<div class="error-line">${esc(r.error)}</div>`:''}${runUsageMarkup(events)}<details class="runIn"><summary>工具与运行事件</summary>${details||'<p>无事件</p>'}</details>${r.partial?`<details class="runIn"><summary>已生成文本</summary><div class="plain">${esc(r.partial)}</div></details>`:''}</details>`
+ }).join('')||empty('History','暂无记录','运行对话后会在此保存耗时、错误和模型报告用量。')})
 }
 async function setProject(){
  if(current){toast('当前对话的项目已固定，请新建对话切换项目');return}

@@ -96,7 +96,7 @@ class ModelServicesTest(unittest.TestCase):
         path, headers, data = self.http.calls[0]
         self.assertEqual(path, "/v1/rerank")
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
-        self.assertEqual(headers["User-Agent"], "Lattice/0.4")
+        self.assertEqual(headers["User-Agent"], "Lattice/0.5")
         self.assertEqual(json.loads(data), {"model": "demo", "query": "哪条有关联？",
                                            "documents": ["检索记录", "知识图谱"], "top_n": 2})
         self.http.reply = {"results": [{"index": 2, "document": {"text": "replacement"}}]}

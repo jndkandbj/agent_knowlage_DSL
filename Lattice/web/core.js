@@ -46,13 +46,13 @@ async function api(action,data={}){
 async function refresh(){S=await api('state');if(!lookup(S.agents,chosen))chosen=S.agents[0]?.id||'';drawRail()}
 function drawRail(){
  const nav=[['chat','SquarePen','新对话'],['agents','Bot','Agent 管理'],['knowledge','Library','知识库'],['flows','Workflow','工作流'],['channels','MessagesSquare','消息渠道']];
- const active=['mcp','skills'].includes(view)?'models':view;
+ const active=['mcp','skills','data'].includes(view)?'models':view;
  const item=([key,icon,label])=>`<button class="navbtn ${active===key&&!(key==='chat'&&current)?'active':''}" data-act="nav" data-id="${key}" title="${label}">${ico(icon,18)}<span>${label}</span>${key==='chat'?'<kbd>Ctrl N</kbd>':''}</button>`;
  rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>智枢</span>${ib('rail',rail.classList.contains('small')?'PanelLeftOpen':'PanelLeftClose','收起或展开侧栏')}</div>
  <nav>${nav.map(item).join('')}</nav>
  <div class="historyHead">最近对话${ib('search-threads','Search','查找对话')}</div>
  <div class="history">${S.threads.map(t=>`<div class="hitem ${t.id===current&&view==='chat'?'current':''}"><button class="open elide" data-act="thread" data-id="${t.id}" title="${esc(t.agent_name+' · '+t.title)}">${esc(t.title)}</button>${ib('del-thread','Trash2','删除对话',t.id,'danger')}</div>`).join('')||'<div class="hist-empty">对话会保存在本机</div>'}</div>
- <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.4</small></div></div>`
+ <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.5</small></div></div>`
 }
 function dialog({title,html,ok='保存',save,width=550,setup,style='primary',cancel='取消'}){
  return new Promise(resolve=>{
@@ -88,6 +88,7 @@ async function navigate(next,id=''){
  if(next==='models')showModels();
  if(next==='mcp')showMcp();
  if(next==='skills')await showSkills();
+ if(next==='data')await showData();
  if(next==='flows')await showFlows(id);
  if(next==='knowledge')await showKnowledge(id);
  if(next==='channels')await showChannels(id)
@@ -123,9 +124,9 @@ async function createAgent(kb='',agent=null,bindMcp=''){
  <div id="agentRetrieval" class="field"><div class="row">检索方式<span class="spacer"></span><label class="caption"><input type="checkbox" name="follow_modes" ${(a.follow_modes??a.modes.length===3)?'checked':''}> 跟随知识库设置</label></div>
  <div id="agentModes"></div><small id="modeHint"></small></div>
  <div id="toolFields" class="field">本地项目工具${checks(projectToolsNames,'tools',a.tools)}
- <small>需要在桌面会话中选择项目。读取内容会发送给模型，写入、命令和 Git 操作逐次审批。</small></div>
+ <small>需要在浏览器对话中选择项目。读取内容会发送给模型，写入、命令和 Git 操作逐次审批。</small></div>
  <div id="agentBindings" class="field"><h3>Agent 可用资源</h3>
- <small id="bindingHint">勾选后，该 Agent 可在桌面会话中调用对应资源。MCP 与工作流执行仍会请求本次确认。</small>
+ <small id="bindingHint">勾选后，该 Agent 可在浏览器对话中调用对应资源。MCP 与工作流执行仍会请求本次确认。</small>
  <div class="field" id="skillConfig">
   <div class="row">Skill<span class="spacer"></span></div>
   <div id="skillChoices">${skillChoices(a.skill_ids||[])}</div>
@@ -165,10 +166,10 @@ async function createAgent(kb='',agent=null,bindMcp=''){
    }
    $('#modeHint',el).textContent=!$('[name=modes]:checked',el)?'当前没有可用的检索方式，请勾选或改为跟随知识库设置。':follow.checked?'每个库使用自己启用的方式，调整知识库后自动跟随。':'仅在各库已启用的范围内使用勾选的方式。';
    const local=$('[name=model_id]',el).value==='local';
-   $('#modelHint',el).textContent=local?'本地摘录只返回命中原文，不使用生成模型或角色指令。添加模型后可生成回答。':'将问题、近六轮对话和相关材料发送给选定模型。';
+   $('#modelHint',el).textContent=local?'本地摘录只返回命中原文，不使用生成模型或角色指令。添加模型后可生成回答。':'将问题、近期对话、较早对话摘要和相关材料发送给选定模型。摘要会产生额外模型请求。';
    addModel.hidden=S.models.some(m=>m.type==='chat'&&m.id!=='local') || !local;
    $('#toolFields',el).hidden=local;
-   $('#bindingHint',el).textContent=local?'本地摘录模型只返回知识库原文，不能调用 MCP、Skill、子 Agent 或工作流。请选择对话模型后再绑定。':'勾选后，该 Agent 可在桌面会话中调用对应资源。MCP 与工作流执行仍会请求本次确认。';
+   $('#bindingHint',el).textContent=local?'本地摘录模型只返回知识库原文，不能调用 MCP、Skill、子 Agent 或工作流。请选择对话模型后再绑定。':'勾选后，该 Agent 可在浏览器对话中调用对应资源。MCP 与工作流执行仍会请求本次确认。';
    $$('#agentBindings input, #agentBindings textarea, #agentBindings button',el).forEach(item=>item.disabled=local)
   };
   el.addEventListener('change',sync);sync()
@@ -180,10 +181,12 @@ async function createAgent(kb='',agent=null,bindMcp=''){
   data.mcp_ids=f.getAll('mcp_ids');data.skill_ids=f.getAll('skill_ids');
   data.child_agent_ids=f.getAll('child_agent_ids');data.flow_ids=f.getAll('flow_ids');
   if(f.has('clear_legacy_mcp'))data.mcp=[]
-  return api('save_agent',data)
+  const saved=await api('save_agent',data);
+  // Update shared state before closing so reopening the editor sees the saved values.
+  await refresh();return saved
  }});
  if(result){
-  chosen=result.id;await refresh();toast(agent?'Agent 已更新':'Agent 已创建');
+  chosen=result.id;toast(agent?'Agent 已更新':'Agent 已创建');
   if(view==='agents')showAgents();else if(view==='mcp')showMcp();else await navigate('chat')
  }
 }
@@ -205,7 +208,7 @@ async function removeItem(kind,id){
  if(kind==='thread'){if(current===id)await navigate('chat');return}
  if(kind==='model')showModels();if(kind==='agent')showAgents();if(kind==='flow')await navigate('flows')
 }
-async function runJob(action,payload,receive){
+async function runJob(action,payload,receive=()=>{}){
  if(busy)throw Error('已有任务正在运行');
  busy={id:''};bridge?.postMessage('busy');
  try{

@@ -285,7 +285,15 @@ async function showFlows(id=''){
     refs=[]
    }
   }
+  const canResume=run.id&&!run.channel&&run.recovery?.eligible&&['error','cancelled','interrupted'].includes(run.status);
+  const checkpoints=run.checkpoints||[],states={done:'已完成',pending:'执行结果待核对',uncertain:'执行结果待核对'};
   out.innerHTML=`${run.started?`<details class="runIn"><summary>${flowRunMeta(run)} · 本次输入与脚本</summary><div class="plain">${esc(run.question||'无输入')}</div><pre class="scriptPreview">${esc(run.script)}</pre></details>`:''}
+   ${run.parent_run?`<p class="caption">从运行 ${esc(run.parent_run)} 续跑。</p>`:''}
+   ${run.recovery?`<p class="caption">${esc(run.recovery.reason)}</p>`:''}
+   ${checkpoints.length?`<details class="runIn" open><summary>步骤检查点 · ${checkpoints.filter(s=>s.status==='done').length}/${checkpoints.length} 已完成</summary>${checkpoints.map((s,i)=>`<div class="logline">${i+1} · ${esc(s.agent)} · ${esc(states[s.status]||s.status)}${s.reused?' · 已复用':''}</div>`).join('')}</details>`:''}
+   ${canResume?`<div class="notice">续跑将复用已完成步骤的输出。${btn('resume-flow','Play','检查并续跑','tiny')}</div>`:''}
+   ${run.elapsed_ms!=null?`<p class="caption">耗时 ${(run.elapsed_ms/1000).toFixed(2)} 秒</p>`:''}
+   ${runUsageMarkup(run.events||[])}
    ${steps?`<div class="flowSteps">${steps}</div>`:''}
    ${logs.length?`<details class="runIn"><summary>日志 · ${logs.length}</summary><pre class="scriptPreview">${esc(logs.join('\n'))}</pre></details>`:''}
    ${run.status==='running'?'<div class="hint pulse">脚本运行中…</div>':''}
@@ -312,18 +320,27 @@ async function showFlows(id=''){
    await refresh();sel.innerHTML=flowOptions(flow);return true
   }finally{saving=false;if(out.isConnected)lock(false)}
  }
- async function run(){
+ async function run(previous=null){
+  if(previous&&(changed()||previous.script!==flow.script||previous.question!==flow.question)){
+   toast('当前脚本或输入与原运行不同，请恢复原内容并保存后再续跑');return
+  }
   if(changed()&&!await save())return;
-  if(!await dialog({title:'确认运行「'+flow.name+'」',width:680,ok:'确认运行',
+  const uncertain=previous?.checkpoints?.some(s=>s.status!=='done');
+  const confirmed=await dialog({title:(previous?'确认续跑「':'确认运行「')+flow.name+'」',width:680,ok:previous?'确认续跑':'确认运行',
    html:`<div class="notice warn">Python 脚本以当前 Windows 用户权限运行，可以访问文件和网络。请只运行已检查、可信的代码。每次调用 Agent 都可能发送输入和检索资料给其配置的模型。</div>
+   ${previous?'<p>已完成的 Agent 步骤会直接复用原输出。系统会检查脚本、输入、Agent 和模型配置是否保持一致。</p>':''}
+   ${uncertain?'<div class="notice warn">上次未完成的 Agent 调用可能已执行部分工具。请先核对外部服务和文件的实际结果。</div><label class="row"><input type="checkbox" name="retry_uncertain" required>我已核对执行结果，允许重新执行状态不确定的步骤</label>':''}
    <div class="flowConfirm"><b>运行输入</b><div class="plain">${esc(flow.question||'无输入')}</div></div>
-   <div class="flowConfirm"><b>Python 脚本</b><pre class="scriptPreview">${esc(flow.script)}</pre></div>`}))return;
+   <div class="flowConfirm"><b>Python 脚本</b><pre class="scriptPreview">${esc(flow.script)}</pre></div>`,save:f=>({retry_uncertain:f.has('retry_uncertain')})});
+  if(!confirmed)return;
   lock(true,true);
-  const rec={...flow,events:[],status:'running',started:Date.now()};drawRun(rec);
+  const rec={...flow,id:'',events:[],status:'running',started:Date.now()};drawRun(rec);
   let raf=0;
   try{
-   const value=await runJob('run_flow',{id:flow.id,script:flow.script,question:flow.question,confirmed:true},(k,v)=>{
-    if(!['step','sources','log'].includes(k))return;
+   const value=await runJob('run_flow',{id:flow.id,script:flow.script,question:flow.question,confirmed:true,
+    ...(previous?{resume_id:previous.id,retry_uncertain:confirmed.retry_uncertain}:{})},(k,v)=>{
+    if(k==='flow_run'){rec.id=v.id;return}
+    if(!['step','sources','log','tool','usage','mcp','context','warning'].includes(k))return;
     rec.events.push([k,v]);
     if(!raf)raf=requestAnimationFrame(()=>{raf=0;drawRun(rec)})
    });
@@ -332,7 +349,10 @@ async function showFlows(id=''){
   finally{
    cancelAnimationFrame(raf);
    // Refresh first so a fast return to the library cannot render stale run counts.
-   try{await refresh()}
+   try{
+    if(rec.id)Object.assign(rec,await api('run_detail',{id:rec.id}));
+    await refresh()
+   }
    finally{
     if(out.isConnected){lock(false);drawRun(rec)}
     else if($('#flowRows'))showFlowLibrary()
@@ -353,7 +373,8 @@ result = ask("验收专员", f"请核对以下资料：\\n{draft}")</pre><p>可�
    if(text)insert(text)
   },
   'save-flow':async()=>{if(await save())toast('工作流已保存')},
-  'run-flow':run,
+  'run-flow':()=>run(),
+  'resume-flow':()=>run(last),
   'rename-flow':()=>dialog({title:'重命名并保存',html:input('名称','name',flow.name,'','text',true),save:f=>save(f.get('name'))}),
   'delete-flow':async()=>{
    if(!await confirmBox('删除工作流','此工作流、尚未保存的修改和关联运行记录将一起删除，确定继续吗？'))return;

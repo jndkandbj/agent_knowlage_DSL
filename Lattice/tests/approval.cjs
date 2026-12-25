@@ -60,7 +60,7 @@ const mock=http.createServer(async(req,res)=>{
     'runpy.run_path("app.py",run_name="__main__")'
    ].join('\n');
    const env={...process.env,HTTP_PROXY:'',HTTPS_PROXY:'',NO_PROXY:'*',LATTICE_EMBED_BASE_URL:'',LATTICE_EMBED_MODEL:'',LATTICE_EMBED_API_KEY:'',TEMP:tmp,TMP:tmp};
-   child=spawn(source?'python':path.join(build,'runtime/python.exe'),['-B','-X','utf8','-u','-c',guard,'--desktop','--data',path.join(tmp,'data')],{cwd:source?path.join(root,'Lattice'):path.join(build,'app'),windowsHide:true,env});
+   child=spawn(source?'python':path.join(build,'runtime/python.exe'),['-B','-X','utf8','-u','-c',guard,'--desktop','--init-data','--data',path.join(tmp,'data')],{cwd:source?path.join(root,'Lattice'):path.join(build,'app'),windowsHide:true,env});
    child.stderr.pipe(process.stderr);
    const url=(await new Promise((ok,fail)=>{child.stdout.once('data',ok);child.once('exit',fail)})).toString().trim();
    browser=await chromium.launch({channel:'msedge',headless:true,env,args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});

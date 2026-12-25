@@ -1,11 +1,56 @@
 'use strict';
 
 function settingsPage(title,description,actions,content){
- const tabs=[['models','Cpu','模型'],['mcp','Cable','MCP'],['skills','BookOpenText','Skills']];
+ const tabs=[['models','Cpu','模型'],['mcp','Cable','MCP'],['skills','BookOpenText','Skills'],['data','HardDrive','数据与备份']];
  const nav=tabs.map(([id,icon,label])=>`<button data-act="nav" data-id="${id}" ${id===view?'aria-current="page"':''}>${ico(icon)}${label}</button>`).join('');
  page('设置','', '',`<nav class="settingsTabs" aria-label="设置分类">${nav}</nav>
  <div class="settingsHead"><div class="grow"><h2>${title}</h2><p>${description}</p></div>${actions}</div>${content}`);
  $('.page',main).classList.add('settingsPage')
+}
+
+const backupReasons={manual:'手动备份',automatic:'自动备份','before-update':'更新前备份','before-restore':'恢复前备份'};
+function backupSize(bytes){return (bytes/1024/1024).toFixed(2)+' MiB'}
+async function showData(){
+ settingsPage('数据与备份','检查实际数据位置，备份聊天、知识库、配置及托管文件。',
+  btn('backup-data','Save','立即备份','primary')+btn('refresh-data','RefreshCw','刷新','soft'),
+  '<div id="dataStatus" role="status">正在读取数据状态…</div>');
+ const host=$('#dataStatus');
+ try{
+  const state=await api('data');
+  if(!host.isConnected)return;
+  host.innerHTML=`<div class="notice"><p><strong>当前数据目录</strong></p><code>${esc(state.data_dir)}</code>
+   <p><strong>备份目录</strong></p><code>${esc(state.backup_dir)}</code>
+   <p>每天在数据有变化且任务空闲时自动备份，运行期间每分钟检查一次。${esc(state.retention)}。</p></div>
+   ${state.error?`<p class="notice warn" role="alert">${esc(state.error)}</p>`:''}
+   ${state.recovered?'<p class="notice">上次未完成的恢复已在启动时处理，消息渠道保持停止。</p>':''}
+   <p class="caption">备份包含密钥的加密值及明文聊天、资料，请妥善保管。同一磁盘上的备份无法防范磁盘损坏。项目目录、项目中独立保存的 Skill 和外部文件不在备份范围内。</p>
+   <div class="settingsRows">${state.backups.map(item=>`<article class="settingRow"><span class="avatar blue">${ico('Archive',21)}</span>
+    <div class="grow"><strong>${esc(item.invalid?'清单无效':backupReasons[item.reason]||item.reason)}</strong>
+    <div class="caption">${esc(item.created?new Date(item.created).toLocaleString():'')} ${item.invalid?'':backupSize(item.size)}</div>
+    <code>${esc(item.id)}</code></div>${item.invalid?'':btn('restore-data','History','恢复','soft',item.id)}</article>`).join('')||'<p class="caption">暂无备份，点击「立即备份」创建第一份。</p>'}</div>`
+ }catch(e){if(host.isConnected)host.innerHTML=empty('CircleAlert','无法读取数据状态',e.message)}
+}
+async function backupData(){
+ const button=$('[data-act=backup-data]');if(button)button.disabled=true;
+ try{await api('data',{op:'backup'});toast('完整备份已创建');if(view==='data')await showData()}
+ finally{if(button?.isConnected)button.disabled=false}
+}
+async function restoreData(id){
+ const preview=await api('data',{op:'preview',id});
+ const result=await dialog({title:'从备份恢复',ok:'确认恢复',style:'danger',width:650,
+  html:`<p>将恢复到 ${esc(new Date(preview.created).toLocaleString())} 的备份，包含 ${preview.files} 个文件。</p>
+   <code>${esc(preview.id)}</code><div class="notice warn"><p>这会替换当前聊天、知识库、模型、Agent 和托管文件。程序会先保存当前完整备份。</p>
+   <p>恢复后消息渠道保持停止，未完成的任务不会自动执行。Windows DPAPI 密钥在其他电脑或账户下可能需要重新配置。</p></div>
+   ${input('输入“恢复”以确认','confirmation','','恢复','text',true)}`,
+  setup:el=>{const field=$('[name=confirmation]',el),button=$('[type=submit]',el);button.disabled=true;field.oninput=()=>button.disabled=field.value!=='恢复'},
+  save:f=>{if(f.get('confirmation')!=='恢复')throw Error('请输入“恢复”以确认');return api('data',{op:'restore',id,revision:preview.revision,confirmed:true})}
+ });
+ if(result){
+  current='';chosen='';project='';unsaved=null;messages=[];
+  chatModelChoice='';chatModelAgent='';chatWasThread=false;chatAttachmentOwner='';pendingAttachments=[];
+  await refresh();await navigate('data');
+  toast('数据已恢复，消息渠道保持停止')
+ }
 }
 
 async function zipToBase64(file){
@@ -46,7 +91,7 @@ function settingRow(kind,item,details,extra=''){
  <div class="row settingActions">
  <button class="settingSwitch" type="button" role="switch" aria-checked="${enabled}" aria-label="${esc('启用 '+name)}"
  data-act="toggle-${kind}" data-id="${esc(id)}"><span></span>${shadowed?'同名覆盖':enabled?'已启用':'已停用'}</button>
- ${btn('edit-'+kind,'Pencil','编辑','tiny',id)}${ib('remove-'+kind,'Trash2','删除'+label,id,'danger')}</div>
+ ${mcp?btn('test-mcp','Plug','测试连接','tiny',id):''}${btn('edit-'+kind,'Pencil','编辑','tiny',id)}${ib('remove-'+kind,'Trash2','删除'+label,id,'danger')}</div>
  </article>`
 }
 
@@ -81,34 +126,48 @@ async function bindMcpAgent(id){
 
 function showMcp(){
  const custom=S.agents.filter(a=>a.mcp?.length);
- settingsPage('MCP 服务','统一管理本机服务，再到 Agent 设置中选择可用服务。每次查询或调用工具前都需要确认。',
+ settingsPage('MCP 服务','统一管理本机与远程服务，再到 Agent 设置中选择可用服务。每次查询或调用工具前都需要确认。',
   btn('new-mcp','Plus','添加服务','primary')+btn('import-mcp-zip','Archive','导入 ZIP','soft'),
   `<div id="settingsList"></div>
   ${custom.length?`<h3 class="modelSub">旧版 Agent 私有配置</h3><div class="settingUsers">${custom.map(a=>btn('edit-agent','Bot',a.name+' · '+a.mcp.map(s=>s.name).join('、'),'tiny soft',a.id)).join('')}</div><p class="caption">这些配置保留以兼容旧 Agent。编辑时可以将服务迁移到共享 MCP，再清除私有配置。</p>`:''}
-  <div class="settingsNote">${ico('ShieldCheck',16)}<span>仅支持本机标准输入输出（stdio）服务。在 Agent 新建或编辑窗口中选择可用服务。</span></div>`);
+  <div class="settingsNote">${ico('ShieldCheck',16)}<span>支持 stdio、SSE 和 Streamable HTTP。同一任务内复用连接，任务结束后关闭。失败调用不会自动重试。</span></div>`);
  settingsList(S.mcp_servers||[],'搜索服务、命令或 Agent',
   empty('Cable',custom.length?'还没有共享 MCP 服务':'还没有 MCP 服务','添加已安装的服务，绑定 Agent 后即可在项目对话中使用。'),
   server=>{
    const users=mcpUsers(server.id);
    const usage=(users.length?users.map(a=>btn('edit-agent','Bot',a.name,'tiny soft',a.id)).join(''):'未绑定 Agent')+
     btn('bind-mcp','Plus','绑定 Agent','tiny soft',server.id);
-   return settingRow('mcp',server,[server.command,...server.args].join(' '),`<div class="settingUsers">${usage}</div>`)
-  },s=>[s.name,s.command,...mcpUsers(s.id).map(a=>a.name)].join(' '))
+   const tested=server.test?.checked?`<div class="caption">上次测试 ${esc(new Date(server.test.checked).toLocaleString())} · ${server.test.status==='done'?'连接成功 · '+Number(server.test.tools_count)+' 个工具':'连接失败'}</div>`:'';
+   return settingRow('mcp',server,server.transport&&server.transport!=='stdio'?server.transport+' · '+server.url:[server.command,...(server.args||[])].join(' '),`<div class="settingUsers">${usage}</div>${tested}`)
+  },s=>[s.name,s.command,s.url,...mcpUsers(s.id).map(a=>a.name)].join(' '))
 }
 
 async function mcpEditor(id){
- const server=id?lookup(S.mcp_servers,id):{name:'',command:'',args:[],cwd:'',enabled:true};
+ const server=id?lookup(S.mcp_servers,id):{name:'',command:'',args:[],cwd:'',transport:'stdio',enabled:true};
  const users=id?mcpUsers(id):[];
  const result=await dialog({title:id?'编辑 MCP 服务':'添加 MCP 服务',width:560,
   html:`${input('服务名称','name',server.name,'例如 project-tools','text',true)}
-  ${input('启动程序','command',server.command,'例如 node.exe 或程序的绝对路径','text',true)}
+  <label class="field">传输方式<select name="transport" class="input">${opts([{id:'stdio',name:'本机 stdio'},{id:'streamable_http',name:'Streamable HTTP'},{id:'sse',name:'SSE'}],server.transport||'stdio')}</select></label>
+  <div data-mcp-stdio>${input('启动程序','command',server.command||'','例如 node.exe 或程序的绝对路径','text',true)}
   <label class="field">启动参数<textarea class="input code" name="args" rows="4" spellcheck="false" placeholder="C:\\Tools\\server.js&#10;--verbose">${esc(server.args.join('\n'))}</textarea>
   <small>每行一个参数，路径包含空格时也无需加引号。参数以明文保存，请勿填写密钥。</small></label>
-  ${server.cwd?`<div class="notice">工作目录由 ZIP 导入包管理，当前为 <code>${esc(server.cwd)}</code>。</div>`:''}
+  ${server.cwd?`<div class="notice">工作目录由 ZIP 导入包管理，当前为 <code>${esc(server.cwd)}</code>。</div>`:''}</div>
+  <div data-mcp-remote>${input('服务 URL','url',server.url||'','https://example.com/mcp','url')}
+  ${input('Bearer Token','bearer_token','',server.has_token?'已保存，留空保留':'可选，使用 Windows DPAPI 加密保存','password')}
+  <label><input type="checkbox" name="clear_token">清除已保存的 Token</label><p class="caption">URL 不允许携带凭据或查询参数。远程地址使用 HTTPS，本机回环可用 HTTP。当前仅支持 Bearer Token 认证。更改 URL 会清除旧 Token，需要重新填写。</p></div>
   <label class="row"><input type="checkbox" name="enabled" ${server.enabled?'checked':''}>启用服务</label>
   ${users.length?`<div class="notice">修改将从下一轮对话起应用到 ${esc(users.map(a=>a.name).join('、'))}。</div>`:''}`,
-  save:f=>api('save_mcp',{id,name:f.get('name'),command:f.get('command'),enabled:f.has('enabled'),
-   args:f.get('args').split(/\r?\n/).filter(v=>v.trim()),...(server.cwd?{cwd:server.cwd}:{})})
+  setup:el=>{
+   const select=$('[name=transport]',el),sync=()=>{
+    const local=select.value==='stdio';
+    for(const [selector,on] of [['[data-mcp-stdio]',local],['[data-mcp-remote]',!local]]){
+     const part=$(selector,el);part.hidden=!on;$$('input,textarea',part).forEach(x=>x.disabled=!on)
+    }
+   };select.onchange=sync;sync()
+  },
+  save:f=>api('save_mcp',{id,name:f.get('name'),transport:f.get('transport'),command:f.get('command')||'',url:f.get('url')||'',enabled:f.has('enabled'),
+   args:(f.get('args')||'').split(/\r?\n/).filter(v=>v.trim()),...(server.cwd&&f.get('transport')==='stdio'?{cwd:server.cwd}:{}),
+   ...(f.get('bearer_token')?{bearer_token:f.get('bearer_token')}:{}),clear_token:f.has('clear_token')})
  });
  if(result){
   if(!id)settingsSearch.mcp='';
@@ -117,6 +176,15 @@ async function mcpEditor(id){
   toast('MCP 服务已保存')
  }
  return result
+}
+
+async function testMcp(id){
+ const server=lookup(S.mcp_servers,id),local=!server.transport||server.transport==='stdio';
+ if(!await confirmBox('测试 MCP 连接',local?'将启动该本机程序并读取工具清单。程序具有当前系统账号权限，确认继续吗？':'将连接 '+server.url+' 并读取工具清单。若已配置 Token，会发送给该服务，确认继续吗？'))return;
+ try{
+  const result=await runJob('test_mcp',{id,confirmed:true});
+  await dialog({title:'MCP 连接成功',ok:'关闭',cancel:'',html:`<p>发现 ${result.tools_count} 个工具。</p><div class="plain">${esc(result.tools.join('\n'))}</div>`})
+ }finally{await refresh();if(view==='mcp')showMcp()}
 }
 
 async function importMcpZip(){

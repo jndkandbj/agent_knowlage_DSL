@@ -15,6 +15,8 @@ import tempfile
 import threading
 import time
 from typing import Any
+from conversation import request_cost
+from provider_usage import ReportedUsage
 
 from agents import Agent, FunctionTool, ModelSettings, RunConfig, Runner, Usage
 from agents.models.interface import Model, ModelResponse
@@ -33,10 +35,18 @@ def _plain(item: Any) -> Any:
     return item
 
 
-def _response(output, model, response_id, status="completed"):
+def _response(output, model, response_id, status="completed", usage=None):
+    reported = usage.data() if usage else {}
+    counts = None
+    if reported.get('reported'):
+        counts = dict(input_tokens=reported.get('input_tokens') or 0,
+                      output_tokens=reported.get('output_tokens') or 0,
+                      total_tokens=reported.get('total_tokens') or 0,
+                      input_tokens_details={'cached_tokens': 0, 'cache_write_tokens': 0},
+                      output_tokens_details={'reasoning_tokens': 0})
     return Response(
         id=response_id, created_at=time.time(), model=model, object="response",
-        output=output, parallel_tool_calls=False, tool_choice="auto", tools=[], status=status,
+        output=output, parallel_tool_calls=False, tool_choice="auto", tools=[], status=status, usage=counts,
     )
 
 
@@ -45,6 +55,8 @@ class LatticeModel(Model):
 
     def __init__(self, engine, config, messages, *, schemas, emit, cancelled):
         self.engine = engine
+        self.config = config
+        self.usage = ReportedUsage(config.get('provider', 'openai'))
         self.schemas = schemas
         self.emit = emit
         self.cancelled = cancelled
@@ -117,11 +129,31 @@ class LatticeModel(Model):
                    "gemini": self.engine._gemini}[self.provider]
         body = self.engine._payload(self.provider, self.model, self._system,
                                     self._turns, list(self.schemas.values()))
+        reserve = self.config.get('output_tokens', 4096)
+        capacity = self.config.get('context_tokens', 32768)
+        if request_cost(self._system, self._turns, list(self.schemas.values())) + reserve > capacity:
+            raise RuntimeError('本轮工具结果或输入超过上下文预算，已停止继续请求。请拆分任务或提高模型上下文配置')
+        if self.provider == 'openai':
+            body[self.config.get('output_parameter', 'max_tokens')] = reserve
+            if self.config.get('stream_usage', False):
+                body['stream_options'] = {'include_usage': True}
+        elif self.provider == 'anthropic':
+            body['max_tokens'] = reserve
+        else:
+            body['generationConfig'] = {'maxOutputTokens': reserve}
+        self.usage = ReportedUsage(self.provider)
+        def observed(events):
+            for value in events:
+                self.usage.observe(value)
+                yield value
         try:
             with closing(self.engine._stream(self.url, self.headers, body, cancelled, self.key)) as events:
-                reply, calls = adapter(events, show)
+                reply, calls = adapter(observed(events), show)
         except (TypeError, AttributeError, KeyError, IndexError, ValueError):
             raise RuntimeError("模型响应格式与所选协议不符") from None
+        finally:
+            self.emit('usage', dict(self.usage.data(), provider=self.provider,
+                                   request=self._response_number, purpose='answer'))
         self.engine._check(cancelled)
         if not calls and not text:
             raise RuntimeError("模型没有返回可见的回答")
@@ -164,7 +196,11 @@ class LatticeModel(Model):
                            conversation_id, prompt):
         self._response_number += 1
         text, calls = await asyncio.to_thread(self._request, input)
-        return ModelResponse(output=self._output_items(text, calls), usage=Usage(requests=1),
+        reported = self.usage.data()
+        return ModelResponse(output=self._output_items(text, calls), usage=Usage(requests=1,
+                             input_tokens=reported['input_tokens'] or 0,
+                             output_tokens=reported['output_tokens'] or 0,
+                             total_tokens=reported['total_tokens'] or 0),
                              response_id=f"lattice_{self._response_number}")
 
     async def stream_response(self, system_instructions, input, model_settings, tools,
@@ -241,7 +277,7 @@ class LatticeModel(Model):
                 yield event(ResponseOutputItemDoneEvent, type="response.output_item.done",
                             output_index=index, item=item)
             yield event(ResponseCompletedEvent, type="response.completed",
-                        response=_response(output, self.model, response_id))
+                        response=_response(output, self.model, response_id, usage=self.usage))
         finally:
             # Release producers waiting on a full queue and stop the provider
             # consumer when the SDK closes or cancels the stream early.
@@ -308,10 +344,13 @@ def run(engine, config: dict, messages: list[dict], *, project: str = "", tools=
                 servers[label] = server
     schemas = engine._schemas(tools or (), servers, agents, workflows)
     model = LatticeModel(engine, config, messages, schemas=schemas, emit=emit, cancelled=cancelled)
+    from mcp_runtime import Pool
+    pool = Pool(root, engine._environment(), emit)
+    callbacks = dict(delegations or {}, _mcp=pool.request)
     sdk_tools = _function_tools(
         engine, schemas, root=root, servers=servers, emit=emit, approve=approve,
         cancelled=cancelled, key=model.key, disabled_skills=disabled_skills,
-        skill_data=skill_data, delegations=delegations or {}, output_failures=model.output_failures)
+        skill_data=skill_data, delegations=callbacks, output_failures=model.output_failures)
     agent = Agent(name="Lattice", instructions=None, tools=sdk_tools, model=model,
                   model_settings=ModelSettings(parallel_tool_calls=False))
 
@@ -341,7 +380,10 @@ def run(engine, config: dict, messages: list[dict], *, project: str = "", tools=
             engine._check(cancelled)
             raise
 
-    _run_in_new_loop(consume)
+    try:
+        _run_in_new_loop(consume)
+    finally:
+        pool.close()
     engine._check(cancelled)
     return model.answer
 

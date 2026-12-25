@@ -145,7 +145,7 @@ async function modelEditor(id){
  const types=Object.entries(categories).map(([id,kind])=>({id,name:kind.name+'模型'}));
  const draft=el=>{
   const f=new FormData($('form',el));
-  return {...Object.fromEntries(f),id,type:id?m.type:f.get('type'),clear_key:f.has('clear_key')}
+  return {...Object.fromEntries(f),id,type:id?m.type:f.get('type'),clear_key:f.has('clear_key'),stream_usage:f.has('stream_usage')}
  };
  const saved=await dialog({title:id?'编辑模型':'添加模型',width:580,
  html:`<div class="modelForm">
@@ -157,6 +157,11 @@ async function modelEditor(id){
  <label class="field wide">服务基础地址<input class="input" name="url" value="${esc(m.url)}" autocomplete="off"><small>包含接口版本路径，例如 /v1。本机服务可以使用 HTTP。</small></label>
  <label class="field wide">API 密钥<input type="password" class="input" name="api_key" autocomplete="off" placeholder="${m.has_key?'留空保留原密钥':'本机服务可留空'}"><small>修改服务地址或接口协议时，请重新输入密钥，或勾选清空已保存的密钥。</small></label>
  ${m.has_key?'<label class="wide caption"><input type="checkbox" name="clear_key"> 清空已保存的密钥</label>':''}
+ <div id="contextSettings" class="wide">
+ <div class="splitrow">${input('上下文容量（token）','context_tokens',m.context_tokens||32768,'填写模型实际支持的容量','number',true)}${input('单次输出上限（token）','output_tokens',m.output_tokens||4096,'须小于上下文容量的一半','number',true)}</div>
+ <small>用于分配历史、摘要和工具预算。默认容量为 32768，请按模型资料调整。历史压缩会额外请求当前模型并可能产生费用。文本用量采用保守估算，图片按每张 8192 预留，实际限制由服务商决定。</small>
+ <div id="openaiOptions"><label class="field">输出限制参数<select class="input" name="output_parameter">${opts([{id:'max_tokens',name:'max_tokens（多数兼容服务）'},{id:'max_completion_tokens',name:'max_completion_tokens'}],m.output_parameter||'max_tokens')}</select></label>
+ <label class="caption"><input type="checkbox" name="stream_usage" ${m.stream_usage?'checked':''}> 请求流式 token 用量（服务商需支持 include_usage）</label></div></div>
  <div id="typeHint" class="wide notice"></div>
  <div class="row wide">${btn('test-model','Cable','测试连接')}<span class="caption grow" id="probeResult" role="status"></span></div>
  </div>`,
@@ -164,6 +169,11 @@ async function modelEditor(id){
   const form=$('form',el),{type,vendor,provider,url,model,api_key}=form.elements;
   const hint=$('#typeHint',el),probe=$('[data-act=test-model]',el),result=$('#probeResult',el);
   const defaultProbe='发送内置样例，可能产生费用。测试不会保存配置。';
+  const syncBudget=()=>{
+   const chat=type.value==='chat',openai=chat&&provider.value==='openai';
+   $('#contextSettings',el).hidden=!chat;$('#openaiOptions',el).hidden=!openai;
+   $$('#contextSettings input,#contextSettings select',el).forEach(x=>x.disabled=!chat||(!openai&&x.closest('#openaiOptions')))
+  };
   let serial=0;
   const reset=()=>{serial++;result.textContent=defaultProbe;result.className='caption grow'};
   const setPreset=(key,first=false)=>{
@@ -174,6 +184,7 @@ async function modelEditor(id){
    url.required=kind!=='chat'||key==='custom';
    url.placeholder=url.required?'请输入服务基础地址':vendors[provider.value].url;
    model.placeholder=service.sample||(['openai','jina'].includes(key)?categories[kind].sample:'请填写模型 ID')
+   syncBudget()
   };
   const init=(first=false)=>{
    const kind=type.value,choices=[{id:'openai',name:protocols[kind]}];

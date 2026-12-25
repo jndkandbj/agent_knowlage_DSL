@@ -141,7 +141,7 @@ class Store:
             db.execute("""
                 UPDATE records SET body=json_set(body,'$.status','interrupted',
                        '$.error','上次退出时未完成，请检查已执行的操作后再决定是否重新运行。')
-                WHERE kind='run' AND json_extract(body,'$.status')='running'
+                WHERE kind IN ('run','chat_run') AND json_extract(body,'$.status')='running'
             """)
 
     def remove(self, kind, ident):
@@ -149,6 +149,8 @@ class Store:
             db.execute("DELETE FROM records WHERE kind=? AND id=?", (kind, ident))
             if kind == "thread":
                 db.execute("DELETE FROM messages WHERE thread_id=?", (ident,))
+                db.execute("DELETE FROM records WHERE kind='context' AND id=?", (ident,))
+                db.execute("DELETE FROM records WHERE kind='chat_run' AND json_extract(body,'$.thread_id')=?", (ident,))
             if kind == "flow":
                 db.execute("DELETE FROM records WHERE kind='run' AND json_extract(body,'$.flow_id')=?", (ident,))
 
@@ -165,3 +167,15 @@ class Store:
             rows = db.execute("SELECT body FROM messages WHERE thread_id=? ORDER BY seq DESC LIMIT ?",
                               (ident, limit))
             return [json.loads(r[0]) for r in rows][::-1]
+
+    def context_messages(self, ident, after=0):
+        """Original messages with stable sequence IDs, without a rolling count limit."""
+        with closing(self.connect()) as db:
+            return [dict(json.loads(body), seq=seq) for seq, body in db.execute(
+                "SELECT seq,body FROM messages WHERE thread_id=? AND seq>? ORDER BY seq", (ident, after))]
+
+    def chat_runs(self, thread_id):
+        with closing(self.connect()) as db:
+            return [json.loads(row[0]) for row in db.execute(
+                "SELECT body FROM records WHERE kind='chat_run' AND json_extract(body,'$.thread_id')=? "
+                "ORDER BY modified DESC LIMIT 40", (thread_id,))]

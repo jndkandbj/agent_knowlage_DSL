@@ -75,7 +75,7 @@ class AttachmentProtocolTest(unittest.TestCase):
         question = "长文本 " + ("x" * 32768)
 
         with fake_model(final("已收到长文本")) as (cfg, _records):
-            model = desk.call("save_model", dict(cfg, name="长文本回归模型", api_key=""))
+            model = desk.call("save_model", dict(cfg, name="长文本回归模型", api_key="", context_tokens=131072))
             agent = desk.call("save_agent", dict(agent, model_id=model["id"]))
             result = desk.chat({"agent_id": agent["id"], "question": question}, Job())
 

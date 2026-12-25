@@ -4,7 +4,7 @@ const {chromium}=require('playwright'), {spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path'), assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..'),build=process.env.LATTICE_TEST_BUILD||path.join(root,'Lattice-Windows');
 const tmp=fs.mkdtempSync(path.join(root,'.work','modes-')),source=process.argv.includes('--source');
-const child=spawn(source?'python':path.join(build,'runtime/python.exe'),['-B','-X','utf8','-u','app.py','--desktop','--data',tmp],
+const child=spawn(source?'python':path.join(build,'runtime/python.exe'),['-B','-X','utf8','-u','app.py','--desktop','--init-data','--data',tmp],
   {cwd:source?path.join(root,'Lattice'):path.join(build,'app'),windowsHide:true,env:{...process.env,LATTICE_EMBED_BASE_URL:'',LATTICE_EMBED_MODEL:'',LATTICE_EMBED_API_KEY:''}});
 child.stderr.pipe(process.stderr);
 (async()=>{

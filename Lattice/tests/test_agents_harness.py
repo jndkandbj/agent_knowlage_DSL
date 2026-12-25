@@ -80,6 +80,21 @@ class HarnessIntegrationTest(unittest.TestCase):
             with self.assertRaisesRegex(ImportError, "runtime-specific failure"):
                 engine.run(CONFIG, MESSAGE)
 
+    def test_reported_usage_validates_through_sdk_and_is_emitted_once(self):
+        events = []
+        frames = [delta('reported', reason='stop'),
+                  {'choices': [], 'usage': {'prompt_tokens': 123, 'completion_tokens': 17,
+                                           'total_tokens': 140}}]
+        with fake_model(response(frames)) as (cfg, records):
+            answer = engine.run(dict(cfg, stream_usage=True), MESSAGE,
+                                emit=lambda kind, value: events.append((kind, value)))
+        self.assertEqual(answer, 'reported')
+        self.assertEqual(records[0][2]['stream_options'], {'include_usage': True})
+        usage = [value for kind, value in events if kind == 'usage']
+        self.assertEqual(len(usage), 1)
+        self.assertEqual((usage[0]['input_tokens'], usage[0]['output_tokens'],
+                          usage[0]['total_tokens']), (123, 17, 140))
+
     def test_unauthorized_tool_never_dispatches_or_requests_approval(self):
         with fake_model(action(("write_file", {"path": "blocked", "content": "x"})), final()) as (cfg, records):
             with patch.object(engine, "_action") as invoke, patch.object(engine, "_perform") as perform:
@@ -276,7 +291,8 @@ class HarnessAsyncTest(unittest.IsolatedAsyncioTestCase):
                         deltas.append(event.data.delta)
         self.assertEqual(deltas, ["first", "second"])
         self.assertEqual(result.final_output, "firstsecond")
-        self.assertEqual(web_events, [("delta", "first"), ("delta", "second")])
+        self.assertEqual([e for e in web_events if e[0] == 'delta'], [("delta", "first"), ("delta", "second")])
+        self.assertFalse(next(v for k, v in web_events if k == 'usage')['reported'])
 
     async def test_sdk_final_output_for_all_protocols(self):
         frames = {

@@ -304,7 +304,7 @@ class KnowledgeTests(unittest.TestCase):
             def encode(request, timeout):
                 self.assertEqual(request.full_url, "https://example.invalid/v1/embeddings")
                 self.assertEqual(request.get_header("Authorization"), "Bearer mock-key")
-                self.assertEqual(request.get_header("User-agent"), "Lattice/0.4")
+                self.assertEqual(request.get_header("User-agent"), "Lattice/0.5")
                 items = json.loads(request.data)["input"]
                 data = [{"index": i, "embedding": [1, 0] if "苹果" in t or "果实" in t else [0, 1]}
                         for i, t in enumerate(items)]

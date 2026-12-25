@@ -1,6 +1,7 @@
 """Desktop channel settings and opt-in lifetimes. No login material leaves Python."""
 
 from collections import deque
+from contextlib import nullcontext
 import hashlib
 import threading
 import time
@@ -15,8 +16,9 @@ _NAMES = {"ilink": "个人微信", "feishu": "飞书", "wechat": "微信公众�
 
 
 class Links:
-    def __init__(self, store, ask, run_flow=None):
+    def __init__(self, store, ask, run_flow=None, *, gate=None):
         self.store, self.ask, self.run_flow = store, ask, run_flow
+        self.gate = gate
         self._lock = getattr(store, "lock", threading.RLock())
         self._log_lock = threading.Lock()
         self._events = deque(maxlen=100)
@@ -128,10 +130,21 @@ class Links:
 
     def _handler(self, row, tasks):
         if not row.get("flow_id"):
-            return self.ask
+            def ask(ident, text, sender):
+                with self.gate.operation() if self.gate else nullcontext():
+                    with self._lock:
+                        if tasks is not None and (self._flow_tasks.get(row['id']) is not tasks
+                                or not self._running(row['id']) or ident != row['agent_id'] or not sender):
+                            raise ValueError('智能体渠道未启动或绑定已变更。')
+                    return self.ask(ident, text, sender)
+            return ask
         kind = row["id"]
 
         def answer(ident, text, sender):
+            with self.gate.operation() if self.gate else nullcontext():
+                return dispatch(ident, text, sender)
+
+        def dispatch(ident, text, sender):
             with self._lock:
                 # A stopped or replaced inbox must never dispatch work on a new binding.
                 if (tasks is None or self._flow_tasks.get(kind) is not tasks or not self._running(kind)

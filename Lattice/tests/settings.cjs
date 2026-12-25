@@ -10,7 +10,7 @@ function makeZip(target,entries){
  const result=spawnSync('python',['-c',code,target],{encoding:'utf8'});
  if(result.status!==0)throw Error(result.stderr||'无法创建 ZIP 测试文件')
 }
-const child=spawn('python',['-B','-X','utf8','-u','app.py','--desktop','--data',path.join(tmp,'data')],{
+const child=spawn('python',['-B','-X','utf8','-u','app.py','--desktop','--init-data','--data',path.join(tmp,'data')],{
  cwd:path.resolve(__dirname,'..'),windowsHide:true,env:{...process.env,LATTICE_EMBED_MODEL:'',LATTICE_EMBED_BASE_URL:'',LATTICE_EMBED_API_KEY:''}
 });
 child.stderr.pipe(process.stderr);

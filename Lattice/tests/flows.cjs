@@ -7,7 +7,7 @@ const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'../..'), build=process.env.LATTICE_TEST_BUILD||path.join(root,'Lattice-Windows');
 const source=process.argv.includes('--source'), tmp=fs.mkdtempSync(path.join(root,'.work','flows-'));
 const child=spawn(source?'python':path.join(build,'runtime/python.exe'),
- ['-B','-X','utf8','-u','app.py','--desktop','--data',tmp],{
+ ['-B','-X','utf8','-u','app.py','--desktop','--init-data','--data',tmp],{
   cwd:source?path.join(root,'Lattice'):path.join(build,'app'),windowsHide:true,
   env:{...process.env,LATTICE_EMBED_BASE_URL:'',LATTICE_EMBED_MODEL:'',LATTICE_EMBED_API_KEY:''}
  });

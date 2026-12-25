@@ -129,6 +129,36 @@ class LinksTest(unittest.TestCase):
         self.assertFalse(self.status("feishu")["saved"])
         self.assertEqual(self.links.bound_ids(), [])
 
+    @patch('links.Gateway', FakeGateway)
+    def test_retired_agent_callbacks_are_rejected_after_restart(self):
+        self.save()
+        self.links.call('start', dict(kind='feishu'))
+        previous = self.links._active['feishu'].ask
+        self.assertEqual(previous('a1', 'current', 'sender'), 'ok')
+        self.links.call('stop', dict(kind='feishu'))
+        with self.assertRaisesRegex(ValueError, '未启动'):
+            previous('a1', 'stopped', 'sender')
+        self.links.call('start', dict(kind='feishu'))
+        with self.assertRaisesRegex(ValueError, '未启动'):
+            previous('a1', 'retired', 'sender')
+        self.assertEqual(self.links._active['feishu'].ask('a1', 'new', 'sender'), 'ok')
+
+    @patch('links.Gateway', FakeGateway)
+    def test_channel_callback_participates_in_data_maintenance(self):
+        from data_safety import Gate, MaintenanceBusy
+        self.links.gate = Gate()
+        calls = []
+        self.links.ask = lambda *args: calls.append(self.links.gate.active) or 'ok'
+        self.save()
+        self.links.call('start', dict(kind='feishu'))
+        callback = self.links._active['feishu'].ask
+        with self.links.gate.exclusive():
+            with self.assertRaises(MaintenanceBusy):
+                callback('a1', 'during restore', 'sender')
+        self.assertEqual(calls, [])
+        self.assertEqual(callback('a1', 'idle', 'sender'), 'ok')
+        self.assertEqual(calls, [1])
+
     def test_flow_binding_requires_one_existing_target_and_confirmed_current_script(self):
         self.save("ilink")
         previous = self.store.get("channel", "ilink")

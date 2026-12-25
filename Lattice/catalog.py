@@ -95,6 +95,25 @@ class Catalog:
             raise ValueError("API 密钥格式不正确")
         item["api_key"] = key
         if kind == "chat":
+            for name, default, low, high in (("context_tokens", 32768, 4096, 2000000),
+                                              ("output_tokens", 4096, 512, 32768)):
+                raw = d.get(name, old.get(name, default))
+                try:
+                    value = int(raw)
+                    if isinstance(raw, bool) or str(value) != str(raw) or not low <= value <= high:
+                        raise ValueError
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError(f"{name} 须为 {low} 至 {high} 的整数") from None
+                item[name] = value
+            if item["output_tokens"] >= item["context_tokens"] // 2:
+                raise ValueError("输出预留须小于上下文容量的一半")
+            parameter = d.get('output_parameter', old.get('output_parameter', 'max_tokens'))
+            if parameter not in ('max_tokens', 'max_completion_tokens'):
+                raise ValueError('输出限制参数无效')
+            usage = d.get('stream_usage', old.get('stream_usage', False))
+            if not isinstance(usage, bool):
+                raise ValueError('流式用量设置须为布尔值')
+            item.update(output_parameter=parameter, stream_usage=usage)
             engine._endpoint(item)
         elif kind == "embedding":
             _Embedder(item)

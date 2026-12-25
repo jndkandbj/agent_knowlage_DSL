@@ -113,11 +113,12 @@ class EngineTest(unittest.TestCase):
         history = MESSAGE + [{"role": "assistant", "content": "历史"}, {"role": "user", "content": "后续"}]
         with fake_model(response(frames)) as (config, records):
             self.assertEqual(engine.run(config, history, emit=self.emit), "你好")
-        self.assertEqual(self.events, [("delta", "你"), ("delta", "好")])
+        self.assertEqual([e for e in self.events if e[0] == 'delta'], [("delta", "你"), ("delta", "好")])
+        self.assertFalse(next(v for k, v in self.events if k == 'usage')['reported'])
         path, headers, body = records[0]
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
-        self.assertEqual(headers["User-Agent"], "Lattice/0.4")
+        self.assertEqual(headers["User-Agent"], "Lattice/0.5")
         self.assertNotIn("tools", body)
         self.assertEqual(body["messages"], history)
 
@@ -307,12 +308,15 @@ for line in sys.stdin:
     if "id" not in message:
         continue
     if message["method"] == "initialize":
-        answer = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
+        answer = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "test", "version": "1"}}
     elif message["method"] == "tools/list":
-        answer = {"tools": [{"name":"echo"}]}
+        answer = {"tools": [{"name":"echo", "inputSchema": {"type": "object"}}]}
     elif message["method"] == "tools/call":
         assert "LATTICE_SHOULD_NOT_BE_PRESENT" not in os.environ
         answer = {"content": [{"type":"text", "text": message["params"]["arguments"]["q"]}]}
+    else:
+        continue
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": answer}), flush=True)
 ''', encoding="utf-8")
         services = [{"name": "local", "command": sys.executable, "args": [str(server)]}]

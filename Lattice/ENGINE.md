@@ -8,7 +8,7 @@
 
 | 类别 | 怎样使用 | 服务收到的内容 |
 | --- | --- | --- |
-| 对话 | 可由多个 Agent 分别选用 | 提示词、提问、最近至多 12 条对话消息、相关知识片段和工具结果 |
+| 对话 | 可由多个 Agent 分别选用 | 提示词、提问、预算内的近期原文及早期摘要、相关知识片段和工具结果。浏览器对话还包含个人偏好 |
 | 向量 | 全局启用一个，供 RAG 建立索引和语义检索 | 导入、补建或重建时的文档分块，以及查询已有匹配向量时的检索问题 |
 | 重排序 | 全局启用一个，调整检索结果顺序 | 有至少两条候选时的问题和候选片段，可能包含 Wiki 和图谱内容 |
 | 视觉 | 导入图片时逐个选用并确认 | 完整图片及提取文字的指令 |
@@ -39,9 +39,17 @@
 
 工具功能要求所选模型及其网关支持原生函数调用。只提供 Responses API 或不兼容的自定义协议时，需改用兼容端点。HTTP 401 可检查密钥，404 可核对模型标识及地址，400 可先关闭工具再测试问答。没有账号时可使用本地摘录验证资料引用及工作流。
 
+### 上下文预算和用量
+
+编辑对话模型时填写服务实际支持的 **上下文容量** 和 **单次输出上限**，默认分别为 32768 和 4096 token。输出上限须小于容量的一半。OpenAI 兼容服务可选择 `max_tokens` 或 `max_completion_tokens`，并按服务商支持情况启用 `include_usage`。不支持该选项的网关应关闭流式用量上报。
+
+历史接近预算时，程序额外请求当前模型生成摘要，保留近期完整轮次和全部原始消息。对话顶部可编辑摘要和个人偏好。偏好只自动注入浏览器对话。摘要可能遗漏信息，图片摘要不能保留完整视觉细节，压缩请求也可能计费。
+
+预算采用保守文本估算，每张图片预留 8192 token，服务商仍会实施实际限制。运行记录中的用量来自服务商响应，未报告的字段显示「未知」。包括工具结果在内的完整请求超预算时会停止该轮，当前不会自动压缩工具结果。
+
 ## 连接失败排查
 
-模型请求统一发送应用标识 `User-Agent: Lattice/0.4`。连接测试失败时会展示经过密钥脱敏和长度限制的服务端错误代码及说明，不会显示完整网页、响应头或请求地址。
+模型请求统一发送应用标识 `User-Agent: Lattice/0.5`。连接测试失败时会展示经过密钥脱敏和长度限制的服务端错误代码及说明，不会显示完整网页、响应头或请求地址。
 
 - 出现 `API_KEY_DISABLED` 表示服务商已停用密钥。请在对应服务商控制台启用密钥或更换可用密钥，修改模型 ID 无法解决此错误。
 - 出现 `Cloudflare 1010` 表示服务拒绝客户端标识。请联系服务商检查访问防护规则。
@@ -87,29 +95,36 @@ Skill 独立保存在 `%LOCALAPPDATA%\LatticeDesk\skills`。设置页负责资�
 
 删除前需要解除所有 Agent 绑定。停用 Skill 后，绑定的 Agent 不再读取它，文件会保留。外部编辑后请先刷新，保存和删除会检查文件版本。
 
-## 配置本机 MCP
+## 配置 MCP
 
-进入 **设置 → MCP** 可统一管理共享服务。点击 **添加服务**，填写名称、启动程序和启动参数，每行一个参数，也可以导入 MCP ZIP。导入时会探测 `server.py`、`main.py`、`server.js`、`index.js` 或 `package.json` 的 `main`，请核对启动程序和参数。导入不会自动安装依赖或运行服务。可按名称、命令或 Agent 搜索，编辑、启停，或点击 **绑定 Agent** 打开 Agent 编辑器，保存后完成绑定。也可以在 Agent 编辑器的 **Agent 可用资源 → MCP 服务** 中勾选服务。
+进入 **设置 → MCP** 可统一管理共享服务。点击 **添加服务**，填写名称并选择传输方式。
+
+| 传输方式 | 配置与使用 |
+| --- | --- |
+| 本机 stdio | 填写可执行程序和启动参数，每行一个参数。需要本机已安装服务及依赖，不支持批处理文件。程序具有当前 Windows 用户权限。 |
+| Streamable HTTP | 填写服务的最终 MCP 地址，可选 Bearer Token。远程地址要求 HTTPS，本机回环地址允许 HTTP。 |
+| SSE | 填写服务的最终 SSE 地址，可选 Bearer Token。网络地址要求与 Streamable HTTP 相同。 |
+
+本机服务也可导入 MCP ZIP。导入时会探测 `server.py`、`main.py`、`server.js`、`index.js` 或 `package.json` 的 `main`，请核对启动程序和参数。导入不会自动安装依赖或运行服务。可按名称、命令或 Agent 搜索，编辑、启停，或点击 **绑定 Agent** 打开 Agent 编辑器，保存后完成绑定。也可以在 Agent 编辑器的 **Agent 可用资源 → MCP 服务** 中勾选服务。
 
 共享服务的修改与启停会从下一轮对话起应用到所有绑定的 Agent。服务下方列出使用者，点击 Agent 名称可调整或解除绑定。删除配置会保留本机程序和导入的目录，已绑定的服务需要先解除绑定。旧版 Agent 专用 JSON 配置会保留以兼容旧数据，新建服务应使用共享 MCP 管理。
 
-服务必须已经安装，并支持标准输入输出的逐行 JSON-RPC 协议。仅支持本机 stdio MCP。旧版 Agent 专用 JSON 配置会保留以兼容旧数据。
+保存后点击 **测试连接**，确认启动程序或连接远程地址，再读取工具清单。该测试会实际连接服务，测试结果保存在设置中。每轮 Agent 调用通过 SDK 建立并复用同一服务连接，结束或取消时关闭。每次查询工具清单和调用工具仍需单独审批。连接状态会显示在运行事件中，单次操作超时为 45 秒，工具结果最多 1 MiB。
 
-每次授权后启动独立进程，完成握手并调用 tools/list 或 tools/call。启动参数在本机配置和审批窗口中可见，请勿在参数中写入账号密钥。请使用 .exe 可执行程序和独立参数，不支持批处理文件、HTTP MCP 和需要多次调用共享进程状态的服务。
+出错后不会自动重连或重放工具调用，避免重复执行有副作用的操作。远程 MCP 不跟随重定向，并拒绝 SSE 跨来源地址。地址不得包含账号、查询参数或片段。Bearer Token 使用 Windows DPAPI 加密保存，编辑时留空沿用原值，变更地址或传输方式会清除旧 Token。启动参数以明文保存，请勿在其中填写密钥。
 
 ## 离线验证
 
 在智枢源码目录运行以下命令。离线接口测试使用本机模拟服务或模拟响应，命令、Git 与 MCP 使用临时项目。设置页测试覆盖 MCP 共享绑定、ZIP 导入、启停、删除保护，以及 Skills 的导入、编辑、预览、启停和窄窗口布局。界面测试需要 Node.js、Playwright 和 Microsoft Edge。
-
-已向 TK API 的主线路（https://ai.tkapi.site/v1）及服务商提供的国内线路（https://tkapi.cc.cd/v1）发送真实请求。启用密钥后，两条线路的模型清单接口均返回 HTTP 200。主线路上 gpt-6 和 gpt-5.3-codex-spark 的流式 Chat Completions 请求返回 Cloudflare HTTP 502 / origin_bad_gateway，非流式 Chat Completions、非流式 Responses API 及关闭进程代理后重试也返回 502。国内线路的 Chat Completions 请求同样返回 502。服务商备用线路（https://svip.tkapi.site/v1）的 Chat Completions 请求也返回 HTTP 502，由 nginx 返回 JSON 错误 upstream_error / Upstream request failed。后续测试了服务商模型清单中的 gpt-5.5，该型号仍返回 Cloudflare 502。随后按测试密钥所分配的 Codex 快速通道，将请求型号更换为 gpt-6.3-astra，最小请求成功返回 OK。智枢应用内的连接测试也显示成功，保存修正后的模型配置后，新建对话实测回复 OK。此前 502 现象与 gpt-6、gpt-5.5 等型号有关，当前配置 gpt-6.3-astra 已通过真实聊天验证。
-
-已通过界面将模型配置更新为“TK API · GPT-6.3 Astra”（模型 ID：gpt-6.3-astra），密钥继续使用 Windows DPAPI 加密保存。该配置被一个 Agent 使用，应用内真实对话已回复 OK。
 
 ~~~powershell
 python -m unittest discover -s tests -p test_engine.py -v
 python -m unittest discover -s tests -p test_desk.py -v
 python -m unittest discover -s tests -p test_catalog.py -v
 python -m unittest discover -s tests -p test_model_services.py -v
+python -m unittest discover -s tests -p test_personal_features.py -v
+python -m unittest discover -s tests -p test_mcp_runtime.py -v
+node tests/personal.cjs
 node tests/models.cjs --source
 node tests/settings.cjs
 ~~~

@@ -12,7 +12,7 @@ const server=http.createServer(async (req,res)=>{
  try {
   assert.equal(req.method,'POST');
   assert.equal(req.headers.authorization,'Bearer mock-local-only');
-  assert.equal(req.headers['user-agent'],'Lattice/0.4');
+  assert.equal(req.headers['user-agent'],'Lattice/0.5');
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
   const raw=Buffer.concat(chunks);
@@ -67,7 +67,7 @@ const server=http.createServer(async (req,res)=>{
    'runpy.run_path("app.py",run_name="__main__")'
   ].join('\n');
   child=spawn(source?'python':path.join(build,'runtime/python.exe'),
-   ['-B','-X','utf8','-u','-c',localOnly,'--desktop','--data',tmp],
+   ['-B','-X','utf8','-u','-c',localOnly,'--desktop','--init-data','--data',tmp],
    {cwd:source?path.join(root,'Lattice'):path.join(build,'app'),windowsHide:true,env});
   child.stderr.pipe(process.stderr);
   console.log('Screenshots in',tmp);
