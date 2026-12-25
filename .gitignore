@@ -10,6 +10,8 @@ node_modules/
 .env
 .env.*
 !.env.example
+.lattice-service.json
+.lattice-service-*.log
 *.sqlite3*
 *.sqlite
 *.db

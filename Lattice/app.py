@@ -1,6 +1,8 @@
 """Loopback transport for the local web browser session."""
 import argparse
 import json
+import os
+import time
 from pathlib import Path
 import secrets
 import sys
@@ -13,7 +15,36 @@ from data_safety import Backups, Location, default_home
 
 WEB = Path(__file__).resolve().parent / "web"
 DATA = default_home()
+SERVICE_STATE = Path(os.environ.get(
+    "LATTICE_SERVICE_STATE",
+    Path(__file__).resolve().parent.parent / ".lattice-service.json",
+))
 
+
+def write_service_state(server, location):
+    payload = {
+        "pid": os.getpid(),
+        "url": server.url,
+        "host": server.host,
+        "project": str(Path(__file__).resolve().parent.parent),
+        "data_directory": str(location.home),
+        "started_at": time.time(),
+    }
+    try:
+        SERVICE_STATE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as exc:
+        print(f"无法写入服务状态文件。{exc}", file=sys.stderr, flush=True)
+
+
+def clear_service_state():
+    try:
+        if not SERVICE_STATE.is_file():
+            return
+        payload = json.loads(SERVICE_STATE.read_text(encoding="utf-8"))
+        if int(payload.get("pid", -1)) == os.getpid():
+            SERVICE_STATE.unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError):
+        pass
 
 class Api(ThreadingHTTPServer):
     # WebView2 can open more connections for the initial assets than the
@@ -117,6 +148,7 @@ def main():
         if not location.is_default:
             print('当前显式使用自定义数据目录，默认工作区未改变', file=sys.stderr, flush=True)
         with Api(desk) as server:
+            write_service_state(server, location)
             print(server.url, flush=True)
             if args.desktop:
                 def watch():
@@ -137,7 +169,9 @@ def main():
             desk.close()
         if location:
             location.close()
+        clear_service_state()
 
 
 if __name__ == "__main__":
     sys.exit(main())
+

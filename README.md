@@ -14,11 +14,11 @@ python -m venv .venv
 
 用本机浏览器打开终端输出的完整地址。选择「资料助手」，问「星桥项目何时开始内测？」即可用内置示例验证检索和引用。首次体验无需配置云端模型。结束时在终端按 Ctrl+C。
 
-以后在仓库根目录运行 `.\start.ps1` 即可。脚本优先使用仓库的 `.venv`，未创建时使用终端的 `python`。已有完整 Python 环境也可在 `Lattice` 目录执行 `python app.py`，数据位置保持一致。
+以后在仓库根目录运行 `.\start.ps1` 即可。脚本优先使用仓库的 `.venv`，未创建时使用终端的 `python`。以后每次更新代码都请运行 `..\\start.ps1` 或仓库根目录的 `./start.ps1`。脚本会先关闭属于本项目且已核验身份的旧服务，再启动新服务并输出新的浏览器地址。不要复用旧页面地址。
 
 首次启动会在设置中提供可观察效果的 MCP 和 Skill 示例。进入「设置 → MCP」和「设置 → Skills」查看它们，再到 Agent 编辑器中绑定。详情见 [测试示例说明](Lattice/examples/testing/README.md)。
 
-网页端无需桌面安装包、WebView2 或嵌入式 Python。终端关闭后服务会停止，重新启动时请使用新输出的完整地址。不要直接双击 `web/index.html`。
+网页端无需桌面安装包、WebView2 或嵌入式 Python。终端关闭后服务会停止。代码更新后必须通过 `start.ps1` 重启，脚本会自动清理已核验的旧服务并输出新的完整地址。不要直接双击 `web/index.html`。
 
 ## 0.6 更新
 
@@ -86,3 +86,4 @@ python app.py --data C:\LatticeTest --init-data
 ## 可选桌面封装
 
 仓库保留 `Lattice/build.ps1` 供需要 Windows 单文件程序时使用，所需构建材料见[可选桌面封装说明](Lattice/README.md#可选桌面封装)。日常网页端运行只需上面的 Python 命令。
+
