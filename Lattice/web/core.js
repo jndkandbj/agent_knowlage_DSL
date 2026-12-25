@@ -48,8 +48,11 @@ function drawRail(){
  const nav=[['chat','SquarePen','新对话'],['agents','Bot','Agent 管理'],['knowledge','Library','知识库'],['flows','Workflow','工作流'],['channels','MessagesSquare','消息渠道']];
  const active=['mcp','skills','data'].includes(view)?'models':view;
  const item=([key,icon,label])=>`<button class="navbtn ${active===key&&!(key==='chat'&&current)?'active':''}" data-act="nav" data-id="${key}" title="${label}">${ico(icon,18)}<span>${label}</span>${key==='chat'?'<kbd>Ctrl N</kbd>':''}</button>`;
- rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>智枢</span>${ib('tasks','Activity','运行中的任务')}${ib('rail',rail.classList.contains('small')?'PanelLeftOpen':'PanelLeftClose','收起或展开侧栏')}</div>
- <nav>${nav.map(item).join('')}</nav>
+ const compact=rail.classList.contains('small');
+ const tasks=ib('tasks','Activity','运行中的任务','',compact?'navbtn':'');
+ const toggle=ib('rail',compact?'PanelLeftOpen':'PanelLeftClose',compact?'展开侧栏':'收起侧栏');
+ rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>智枢</span>${compact?'':tasks}${toggle}</div>
+ <nav>${nav.map(item).join('')}${compact?tasks:''}</nav>
  <div class="historyHead">最近对话${ib('search-threads','Search','查找对话')}</div>
  <div class="history">${S.threads.map(t=>`<div class="hitem ${t.id===current&&view==='chat'?'current':''}"><button class="open elide" data-act="thread" data-id="${t.id}" title="${esc(t.agent_name+' · '+t.title)}">${esc(t.title)}</button>${ib('del-thread','Trash2','删除对话',t.id,'danger')}</div>`).join('')||'<div class="hist-empty">对话会保存在本机</div>'}</div>
  <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.6</small></div></div>`

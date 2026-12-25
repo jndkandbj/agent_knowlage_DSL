@@ -74,7 +74,7 @@ async function showChat(newAnswer=false){
  const suggestions=demo?['星桥项目何时开始内测？','检索服务的验收标准是什么？','星桥项目依赖哪些服务？']:[];
  const knowledge=agent.kb_ids.map((k,i)=>`<button class="binding" data-act="kb-open" data-id="${k}">${ico('BookOpen',15)} <span class="elide">${esc(names[i])}</span>${ico('ArrowUpRight',13)}</button>`).join('');
  main.innerHTML=`<header class="top chat-top"><button class="agentSwitch" data-act="pick-agent">${avatar(agent,true)}<b class="elide">${esc(agent.name)}</b>${ico('ChevronDown',15)}</button>
- <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="spacer"></div>${ib('tasks','Activity','任务')}${ib('task-budget','SlidersHorizontal','任务总预算')}${project?ib('file-changes','History','文件修改记录'):''}${ib('chat-preferences','BookOpenText','个人偏好')}${t?ib('chat-context','FileText','对话摘要')+ib('chat-runs','History','运行记录',t.id):''}${a?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</header>
+ <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="chat-actions">${ib('tasks','Activity','任务')}${ib('task-budget','SlidersHorizontal','任务总预算')}${project?ib('file-changes','History','文件修改记录'):''}${ib('chat-preferences','BookOpenText','个人偏好')}${t?ib('chat-context','FileText','对话摘要')+ib('chat-runs','History','运行记录',t.id):''}${a?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</div></header>
  <div class="chat-body ${t?'':'fresh'}"><div class="chat-scroll"><div id="chatLog" class="chat-width"></div></div>
  ${t?'':`<section class="welcome chat-width"><div class="welcomeIcon">${ico(agent.kb_ids.length?'BookOpenText':'Sparkles',32)}</div>
  <h1>${newTitle}</h1>
