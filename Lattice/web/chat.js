@@ -30,9 +30,9 @@ function toolLine(t){
 }
 function renderMessages(a,newAnswer){
  const log=$('#chatLog');
- log.innerHTML=messages.map((m,i)=>m.role==='user'?`<div class="userText"><span>${esc(m.text)}</span>${attachmentListMarkup(m.attachments)}</div>`:
+ log.innerHTML=messages.map((m,i)=>m.role==='user'?`<div class="userText"><span>${esc(m.text)}</span>${attachmentListMarkup(m.attachments)}${m.status&&m.status!=='done'?`<small>${esc(chatRunStates[m.status]||m.status)}</small>`:''}</div>`:
  `<article class="assistantReply"><div class="replyHead">${avatar(a,true)}<strong>${esc(a.name)}</strong>${ib('copy-answer','Copy','复制回答',i)}</div>
- ${(m.tools||[]).filter(t=>t.status!=='running').map(toolLine).join('')}<div class="markdown">${md(m.text)}</div>${showRefs(m.sources)}</article>`).join('');
+ ${(m.tools||[]).filter(t=>t.status!=='running').map(toolLine).join('')}<div class="markdown">${md(m.text)}</div>${m.status&&m.status!=='done'?`<div class="error-line">${esc(chatRunStates[m.status]||m.status)} ${esc(m.error||'')}</div>${btn('chat-runs','History','查看运行记录','tiny',current)}${['error','cancelled','interrupted'].includes(m.status)?btn('retry-chat','RotateCcw','重试原提问及附件','tiny',m.run_id):''}`:''}${showRefs(m.sources)}</article>`).join('');
  const scroll=$('.chat-scroll');
  scroll.scrollTop=scroll.scrollHeight;
  if(newAnswer)$$('.userText',log).at(-1)?.scrollIntoView({block:'start'})
@@ -74,7 +74,7 @@ async function showChat(newAnswer=false){
  const suggestions=demo?['星桥项目何时开始内测？','检索服务的验收标准是什么？','星桥项目依赖哪些服务？']:[];
  const knowledge=agent.kb_ids.map((k,i)=>`<button class="binding" data-act="kb-open" data-id="${k}">${ico('BookOpen',15)} <span class="elide">${esc(names[i])}</span>${ico('ArrowUpRight',13)}</button>`).join('');
  main.innerHTML=`<header class="top chat-top"><button class="agentSwitch" data-act="pick-agent">${avatar(agent,true)}<b class="elide">${esc(agent.name)}</b>${ico('ChevronDown',15)}</button>
- <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="spacer"></div>${ib('chat-preferences','BookOpenText','个人偏好')}${t?ib('chat-context','FileText','对话摘要')+ib('chat-runs','History','运行记录',t.id):''}${a?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</header>
+ <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="spacer"></div>${ib('tasks','Activity','任务')}${ib('task-budget','SlidersHorizontal','任务总预算')}${project?ib('file-changes','History','文件修改记录'):''}${ib('chat-preferences','BookOpenText','个人偏好')}${t?ib('chat-context','FileText','对话摘要')+ib('chat-runs','History','运行记录',t.id):''}${a?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</header>
  <div class="chat-body ${t?'':'fresh'}"><div class="chat-scroll"><div id="chatLog" class="chat-width"></div></div>
  ${t?'':`<section class="welcome chat-width"><div class="welcomeIcon">${ico(agent.kb_ids.length?'BookOpenText':'Sparkles',32)}</div>
  <h1>${newTitle}</h1>
@@ -176,7 +176,8 @@ async function showChat(newAnswer=false){
    const result=await runJob('chat',data,(kind,v)=>{
     const stick=area.scrollHeight-area.scrollTop-area.clientHeight<110;
     if(kind==='delta'){output+=v;$('#pending').innerHTML=md(output)}
-    if(kind==='chat_run')liveThread=v.thread_id;
+    if(kind==='chat_run'){liveThread=v.thread_id;current=liveThread}
+    if(kind==='budget')$('#progress').textContent=`请求 ${v.calls} 次 · 工具 ${v.tool_calls} 次 · 预算计量 ${v.charged_tokens}`;
     if(kind==='context')$('#progress').textContent=v.status==='summarizing'?'正在压缩较早对话…':`历史 ${v.history_messages} 条${v.has_summary?' · 含摘要':''}`;
     if(kind==='mcp')$('#progress').textContent='MCP · '+({connecting:'连接中…',connected:'已连接',closed:'已关闭',error:'连接异常',cleanup_error:'关闭连接超时'}[v.status]||v.status);
     if(kind==='tool')$('#toolsLog').insertAdjacentHTML('beforeend',toolLine(v));
@@ -190,7 +191,8 @@ async function showChat(newAnswer=false){
    $$('#progress,#pending,#toolsLog,#citations',log).forEach(el=>el.removeAttribute('id'));
    if(modelSelect)modelSelect.disabled=false;
    q.disabled=false;q.value=question;q.oninput();setAttachmentControls(false);$('#send').hidden=false;$('#stop').hidden=true;
-   area.scrollTop=area.scrollHeight;q.focus()
+   area.scrollTop=area.scrollHeight;q.focus();
+   if(liveThread){current=liveThread;await showChat()}
   }
  };
  q.focus()
@@ -223,7 +225,7 @@ async function showChatRuns(id){
  await dialog({title:'对话运行记录',width:830,ok:'关闭',cancel:'',html:rows.map(r=>{
   const events=r.events||[],elapsed=r.elapsed_ms??(r.ended?r.ended-r.started:null);
   const details=events.filter(([k])=>k!=='usage').map(([k,v])=>k==='tool'?toolLine(v):`<div class="logline">${esc(k)} · ${esc(JSON.stringify(v))}</div>`).join('');
-  return `<details class="runIn"><summary>${esc(chatRunStates[r.status]||r.status)} · ${esc(new Date(r.started).toLocaleString())} · ${elapsed==null?'耗时未知':(elapsed/1000).toFixed(2)+' 秒'}</summary><p class="caption">运行 ${esc(r.id)}</p>${r.error?`<div class="error-line">${esc(r.error)}</div>`:''}${runUsageMarkup(events)}<details class="runIn"><summary>工具与运行事件</summary>${details||'<p>无事件</p>'}</details>${r.partial?`<details class="runIn"><summary>已生成文本</summary><div class="plain">${esc(r.partial)}</div></details>`:''}</details>`
+  return `<details class="runIn"><summary>${esc(chatRunStates[r.status]||r.status)} · ${esc(new Date(r.started).toLocaleString())} · ${elapsed==null?'耗时未知':(elapsed/1000).toFixed(2)+' 秒'}</summary><p class="caption">运行 ${esc(r.id)}</p>${r.budget?`<pre>${esc(JSON.stringify(r.budget,null,2))}</pre>`:''}${r.error?`<div class="error-line">${esc(r.error)}</div>`:''}${runUsageMarkup(events)}<details class="runIn"><summary>工具与运行事件</summary>${details||'<p>无事件</p>'}</details>${r.partial?`<details class="runIn"><summary>已生成文本</summary><div class="plain">${esc(r.partial)}</div></details>`:''}</details>`
  }).join('')||empty('History','暂无记录','运行对话后会在此保存耗时、错误和模型报告用量。')})
 }
 async function setProject(){
@@ -232,4 +234,20 @@ async function setProject(){
  ${bridge?'<button class="btn" type="button" id="browse">浏览文件夹</button>':''}<div class="notice">清空路径即可关闭本次会话的全部项目工具。启用项目后，模型能按 Agent 权限读取内容。终端命令具有当前系统账户权限。</div>`,
  setup:bindFolderPicker,save:f=>({path:f.get('project').trim()})});
  if(result){project=result.path;$('#folderName').textContent=project.split(/[\\/]/).pop()||'选择项目';$('#folderName').parentNode.title=project}
+}
+
+async function editTaskBudget(){
+ const value=await api('task_budget');
+ await dialog({title:'整项任务预算',html:`<p>应用于下一项对话或工作流。摘要、子 Agent 和工作流共享同一份预算。用尽后停止后续执行，保留已完成结果，不会自动重放操作。</p>${input('最长运行秒数','timeout_seconds',value.timeout_seconds,'','number')}${input('最多模型请求次数','max_calls',value.max_calls,'','number')}${input('最多工具调用次数','max_tool_calls',value.max_tool_calls,'','number')}${input('任务 token 预算','max_tokens',value.max_tokens,'','number')}<p class="caption">请求前按保守输入估算和输出预留检查额度。服务商未报告用量时按预留计量，实际费用以服务商账单为准。</p>`,save:f=>api('task_budget',{limits:Object.fromEntries([...f].map(([k,v])=>[k,Number(v)]))})})
+}
+async function showFileChanges(){
+ const rows=await api('file_changes',{project});
+ const selected=await dialog({title:'文件修改记录',width:760,ok:'关闭',cancel:'',html:`<p>仅记录本应用文件工具产生的修改。终端命令、MCP 和外部操作不在撤销范围。文件后来有变化时会拒绝撤销。</p>${rows.map(r=>`<div class="row"><span class="grow">${esc(r.path)} · ${esc(r.status)}<br><small>${esc(r.id)}</small></span>${r.status==='done'?`<button type="submit" class="btn tiny" data-undo="${esc(r.id)}">预览撤销</button>`:''}</div>`).join('')||'<p>没有文件修改记录</p>'}`,setup:el=>{$$('[data-undo]',el).forEach(b=>b.onclick=()=>{el.choice=b.dataset.undo})},save:(_,el)=>el.choice||false});
+ if(selected){await runJob('undo_file_change',{project,change_id:selected});toast('文件修改已撤销')}
+}
+async function retryChat(run_id){
+ if(!await confirmBox('重试原提问','将连同原附件重新调用模型。请先核对上次已完成的文件、命令和外部操作，避免重复执行。'))return;
+ const request_id=crypto.randomUUID();savedTask({action:'chat',request_id});
+ try{const task=await api('chat',{thread_id:current,agent_id:chosen,project,retry_run_id:run_id,question:'',request_id});savedTask({id:task.id,action:'chat'});await recoverTask({...task,kind:'chat',thread_id:current})}
+ catch(e){toast(e.message)}
 }

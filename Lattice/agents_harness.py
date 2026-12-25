@@ -53,7 +53,8 @@ def _response(output, model, response_id, status="completed", usage=None):
 class LatticeModel(Model):
     """Translate synchronous provider streams into incremental SDK events."""
 
-    def __init__(self, engine, config, messages, *, schemas, emit, cancelled):
+    def __init__(self, engine, config, messages, *, schemas, emit, cancelled, budget=None):
+        self.budget = budget
         self.engine = engine
         self.config = config
         self.usage = ReportedUsage(config.get('provider', 'openai'))
@@ -142,6 +143,7 @@ class LatticeModel(Model):
         else:
             body['generationConfig'] = {'maxOutputTokens': reserve}
         self.usage = ReportedUsage(self.provider)
+        reservation = self.budget.begin(request_cost(self._system, self._turns, list(self.schemas.values())), reserve) if self.budget else None
         def observed(events):
             for value in events:
                 self.usage.observe(value)
@@ -154,6 +156,9 @@ class LatticeModel(Model):
         finally:
             self.emit('usage', dict(self.usage.data(), provider=self.provider,
                                    request=self._response_number, purpose='answer'))
+            if self.budget:
+                self.budget.finish(reservation, self.usage.data())
+                self.emit('budget', self.budget.snapshot())
         self.engine._check(cancelled)
         if not calls and not text:
             raise RuntimeError("模型没有返回可见的回答")
@@ -290,6 +295,8 @@ def _function_tools(engine, schemas, *, root, servers, emit, approve, cancelled,
     tools = []
     for name, schema in schemas.items():
         async def invoke(context, raw, _name=name):
+            if delegations.get('_budget'):
+                delegations['_budget'].tool()
             output, failed = await asyncio.to_thread(
                 engine._action, _name, raw, root, schemas, servers, emit, approve,
                 cancelled, key, disabled_skills, skill_data, delegations)
@@ -329,7 +336,12 @@ def _run_in_new_loop(coro_factory):
 def run(engine, config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(),
         disabled_skills=(), skill_data=None, agents=(), workflows=(), delegations=None,
         emit=lambda kind, data: None, approve=lambda tool, details: False,
-        cancelled=lambda: False) -> str:
+        cancelled=lambda: False, budget=None) -> str:
+    original_cancelled = cancelled
+    def cancelled():
+        if budget:
+            budget.check()
+        return original_cancelled()
     engine._check(cancelled)
     root, servers = None, {}
     if tools:
@@ -343,10 +355,10 @@ def run(engine, config: dict, messages: list[dict], *, project: str = "", tools=
                     raise ValueError("MCP 服务须有唯一的名称")
                 servers[label] = server
     schemas = engine._schemas(tools or (), servers, agents, workflows)
-    model = LatticeModel(engine, config, messages, schemas=schemas, emit=emit, cancelled=cancelled)
+    model = LatticeModel(engine, config, messages, schemas=schemas, emit=emit, cancelled=cancelled, budget=budget)
     from mcp_runtime import Pool
     pool = Pool(root, engine._environment(), emit)
-    callbacks = dict(delegations or {}, _mcp=pool.request)
+    callbacks = dict(delegations or {}, _mcp=pool.request, _budget=budget)
     sdk_tools = _function_tools(
         engine, schemas, root=root, servers=servers, emit=emit, approve=approve,
         cancelled=cancelled, key=model.key, disabled_skills=disabled_skills,

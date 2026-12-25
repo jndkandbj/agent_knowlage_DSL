@@ -14,6 +14,8 @@ import engine
 import project_skills
 import workflow
 import conversation
+from task_budget import TaskBudget, limits as budget_limits
+from file_changes import FileChanges
 from flow_checkpoints import Checkpoints, eligibility
 from mcp_runtime import Pool, remote_url
 from observability import RecordedJob
@@ -209,6 +211,11 @@ class Job:
         self.answered = threading.Event()
         self.pending = None
         self.decision = False
+        self.budget = None
+        self.kind = ''
+        self.thread_id = ''
+        self.request_id = ''
+        self.started = int(time.time()*1000)
 
     def emit(self, kind, data):
         with self.lock:
@@ -220,7 +227,17 @@ class Job:
             self.answered.clear()
             self.decision = False
             self.pending = {"id": uid(), "tool": name, "details": details}
-        self.answered.wait(300)
+        deadline = time.monotonic() + 300
+        while not self.answered.wait(.1):
+            try:
+                if self.budget:
+                    self.budget.check()
+            except Exception:
+                with self.lock:
+                    self.pending = None
+                raise
+            if self.stop.is_set() or time.monotonic() >= deadline:
+                break
         with self.lock:
             self.pending = None
             return self.decision and not self.stop.is_set()
@@ -239,7 +256,8 @@ class Job:
     def poll(self, offset):
         with self.lock:
             return dict(state=self.state, events=self.events[offset:], offset=len(self.events),
-                        approval=self.pending, out=self.out, error=self.error)
+                        approval=self.pending, out=self.out, error=self.error, thread_id=self.thread_id,
+                        kind=self.kind, budget=self.budget.snapshot() if self.budget else None)
 
     def execute(self, fn):
         try:
@@ -261,6 +279,7 @@ class Desk:
         self.home.mkdir(parents=True, exist_ok=True)
         self.db = Store(self.home / "desk.sqlite3")
         self.db.recover_runs()
+        self.file_changes = FileChanges(self.db)
         self.kb = Knowledge(self.home / "knowledge.sqlite3", embedding={})
         self.jobs = OrderedDict()
         # Channel callbacks run synchronously outside the desktop job queue.
@@ -286,6 +305,7 @@ class Desk:
         from links import Links
         self.db = Store(self.home / 'desk.sqlite3')
         self.db.recover_runs()
+        self.file_changes = FileChanges(self.db)
         self.kb = Knowledge(self.home / 'knowledge.sqlite3', embedding={})
         self.lock = self.db.lock
         self.jobs = OrderedDict()
@@ -625,6 +645,9 @@ class Desk:
 
     @managed_activity
     def complete(self, agent, model, question, job, history=(), project="", local=False, stack=(), attachments=(), thread=None):
+        if not getattr(job, 'budget', None):
+            job.budget = TaskBudget(self.db.get('meta', 'task_budget', True).get('limits'))
+        job.budget.check()
         if agent["id"] in stack or len(stack) >= MAX_AGENT_DEPTH:
             raise ValueError("子 Agent 调用超过允许层级或形成循环")
         q = question.strip()
@@ -678,7 +701,7 @@ class Desk:
                         job.emit(kind, dict(value, purpose='summary'))
                 return engine.run(dict(cfg, output_tokens=min(2048, cfg.get('output_tokens', 4096))),
                                   summary_input, emit=summary_event,
-                                  cancelled=lambda: job.stop.is_set() or workflow.stopped())
+                                  cancelled=lambda: job.stop.is_set() or workflow.stopped(), budget=job.budget)
             history = conversation.prepare(self.db, thread, cfg,
                 conversation.estimate(role) + conversation.message_cost({'text': context + q, 'attachments': attachments}),
                 summarize, job.emit)
@@ -757,9 +780,9 @@ class Desk:
                             mcp=self.agent_servers(agent) if "mcp" in tools else [],
                             agents=agent.get("child_agent_ids", []), workflows=agent.get("flow_ids", []),
                             delegations={"ask_agent": ask_child, "run_workflow": run_bound_flow,
-                                         'search_knowledge': search_knowledge},
+                                         'search_knowledge': search_knowledge, '_file_changes': self.file_changes, '_run_id': job.id},
                             emit=job.emit, approve=job.approve,
-                            cancelled=lambda: job.stop.is_set() or workflow.stopped())
+                            cancelled=lambda: job.stop.is_set() or workflow.stopped(), budget=job.budget)
         return answer, hits
 
     @managed_activity
@@ -768,7 +791,17 @@ class Desk:
         if not isinstance(raw_question, str) or "\0" in raw_question:
             raise ValueError("提问内容格式无效")
         q = raw_question.strip()
-        attachments = normalize_attachments(d.get("attachments", [])) if not sender else []
+        retry = d.get('retry_run_id') if not sender else None
+        if retry:
+            prior = self.db.get('chat_run', retry)
+            if prior.get('status') not in ('error', 'cancelled', 'interrupted') or prior.get('thread_id') != d.get('thread_id'):
+                raise ValueError('此运行记录不支持重试')
+            saved = next((m for m in self.db.messages(prior['thread_id']) if m.get('run_id') == retry and m['role'] == 'user'), None)
+            if not saved:
+                raise ValueError('未找到该次提问，请重新提交')
+            q, attachments = saved.get('text', ''), saved.get('attachments', [])
+        else:
+            attachments = normalize_attachments(d.get("attachments", [])) if not sender else []
         if not q and not attachments:
             raise ValueError("请输入问题或添加文件、图片")
         agent = self.db.get("agent", d.get("agent_id"))
@@ -802,23 +835,33 @@ class Desk:
         with self.lock:
             if thread['id'] in self.active_threads:
                 raise ValueError('此对话正在处理上一条消息，请等待完成后再发送')
-            self.active_threads.add(thread['id'])
             self.db.put('thread', thread)
+            self.active_threads.add(thread['id'])
+        job.thread_id = thread['id']
         recorded = None
+        input_saved = False
         try:
+            if not job.budget:
+                job.budget = TaskBudget(self.db.get('meta', 'task_budget', True).get('limits'))
+            self.db.append(thread, dict(role='user', text=q, attachments=attachments, run_id=job.id, status='running'))
+            input_saved = True
             recorded = RecordedJob(job, self.db, thread['id'], agent['id'], model_id)
             job.emit('chat_run', {'thread_id': thread['id'], 'id': job.id})
             answer, hits = self.complete(agent, model, q, recorded, project=project, local=not sender,
                                          attachments=attachments, thread=thread)
             if job.stop.is_set():
                 raise RuntimeError('已取消')
-            self.db.append(thread, {'role': 'user', 'text': q, 'attachments': attachments},
-                           {'role': 'assistant', 'text': answer, 'sources': hits, 'run_id': job.id,
-                            'tools': [v for k, v in job.events if k == 'tool']})
+            self.db.finish_turn(thread, job.id, 'done', answer, sources=hits,
+                                tools=[v for k, v in job.events if k == 'tool'])
             recorded.finish()
             return dict(thread_id=thread['id'], answer=answer)
         except Exception as exc:
             error = engine._sanitize(str(exc) or type(exc).__name__, secret(model.get('key', ''), True))
+            status = 'cancelled' if job.stop.is_set() else 'error'
+            if input_saved:
+                self.db.finish_turn(thread, job.id, status, recorded.record['partial'] if recorded else '', error=error,
+                                    sources=recorded.record.get('sources', []) if recorded else [],
+                                    tools=[v for k, v in job.events if k == 'tool'])
             if recorded:
                 recorded.finish(error)
             raise (ValueError(error) if isinstance(exc, ValueError) else RuntimeError(error)) from None
@@ -874,6 +917,9 @@ class Desk:
 
     @managed_activity
     def run_flow(self, d, job, *, channel=""):
+        if not getattr(job, 'budget', None):
+            job.budget = TaskBudget(self.db.get('meta', 'task_budget', True).get('limits'))
+        job.budget.check()
         question = field(d, "question", 32000, True)
         previous = None
         resume_id = d.get('resume_id')
@@ -946,7 +992,10 @@ class Desk:
                 return checkpoint.invoke(name, prompt, call)
             return call()
         try:
-            record["result"] = workflow.run(flow["script"], question, ask, emit, job.stop.is_set)
+            def flow_cancelled():
+                job.budget.check()
+                return job.stop.is_set()
+            record["result"] = workflow.run(flow["script"], question, ask, emit, flow_cancelled)
             record["status"] = "done"
             return {"result": record["result"], "id": record["id"]}
         except Exception as e:
@@ -955,6 +1004,7 @@ class Desk:
         finally:
             checkpoint.seal()
             record.update(ended=int(time.time()*1000))
+            record['budget'] = job.budget.snapshot()
             record['elapsed_ms'] = record['ended'] - record['started']
             with self.lock:
                 self.running_flows.pop(ident, None)
@@ -962,13 +1012,18 @@ class Desk:
                 self.db.put("run", record)
 
     @managed_activity
-    def start(self, fn):
+    def start(self, fn, *, kind='', request_id=''):
         with self.lock:
+            if request_id:
+                existing = next((j for j in self.jobs.values() if j.request_id == request_id), None)
+                if existing:
+                    return {'id': existing.id}
             if sum(j.state == "running" for j in self.jobs.values()) >= 6:
                 raise ValueError("已有多项任务运行中")
             while len(self.jobs) >= 24:
                 del self.jobs[next(k for k,v in self.jobs.items() if v.state != "running")]
             job = Job()
+            job.kind, job.request_id = kind, request_id
             self.jobs[job.id] = job
         def guarded(item):
             with self.data_gate.operation():
@@ -985,12 +1040,15 @@ class Desk:
             return self._call(action, d)
 
     def _call(self, action, d):
+        request_id = d.get('request_id', '')
+        if not isinstance(request_id, str) or len(request_id) > 100:
+            raise ValueError('请求标识无效')
         if action == "state":
             return self.state()
         if action == "test_model":
             return self.catalog.test(d)
         if action == 'test_mcp':
-            return self.start(lambda job: self.test_mcp(d, job))
+            return self.start(lambda job: self.test_mcp(d, job), kind='test_mcp', request_id=request_id)
         if action == "discover_models":
             return {"models": self.catalog.discover(d.get("id"))}
         if action == "inspect_mcp_zip":
@@ -1048,10 +1106,33 @@ class Desk:
             if action == "respond":
                 return job.respond(d["request"], d["accepted"])
             return job.cancel()
+        if action == 'tasks':
+            with self.lock:
+                return [dict(id=j.id, kind=j.kind, thread_id=j.thread_id, state=j.state,
+                             request_id=j.request_id, started=j.started) for j in self.jobs.values() if j.kind]
+        if action == 'task_budget':
+            with self.lock:
+                if 'limits' in d:
+                    self.db.put('meta', dict(id='task_budget', limits=budget_limits(d['limits'])))
+                return budget_limits(self.db.get('meta', 'task_budget', True).get('limits'))
+        if action == 'file_changes':
+            return self.file_changes.list(engine.project_root(field(d, 'project', 4096)))
+        if action == 'undo_file_change':
+            root = engine.project_root(field(d, 'project', 4096))
+            def undo(job):
+                def confirm(details):
+                    if not job.approve('undo_file_change', details):
+                        raise ValueError('未批准撤销')
+                    engine._check(job.stop.is_set)
+                return self.file_changes.undo(root, d.get('change_id'), confirm, engine._path)
+            return self.start(undo, kind='undo_file_change', request_id=request_id)
         if action == "chat":
-            return self.start(lambda job: self.chat(d, job))
+            request_id = d.get('request_id', '')
+            if not isinstance(request_id, str) or len(request_id) > 100:
+                raise ValueError('请求标识无效')
+            return self.start(lambda job: self.chat(d, job), kind='chat', request_id=request_id)
         if action == "run_flow":
-            return self.start(lambda job: self.run_flow(d, job))
+            return self.start(lambda job: self.run_flow(d, job), kind='run_flow', request_id=request_id)
         with self.lock:
             if action == "save_model":
                 return self.catalog.save(d, self.unique("model", d))

@@ -144,6 +144,33 @@ class Store:
                 WHERE kind IN ('run','chat_run') AND json_extract(body,'$.status')='running'
             """)
 
+            pending = db.execute("SELECT thread_id,body FROM messages "
+                                 "WHERE json_extract(body,'$.status')='running' "
+                                 "AND json_extract(body,'$.role')='user'").fetchall()
+            db.execute("UPDATE messages SET body=json_set(body,'$.status','interrupted') "
+                       "WHERE json_extract(body,'$.status')='running'")
+            for thread_id, body in pending:
+                message = json.loads(body)
+                run_id = message.get('run_id')
+                if not run_id:
+                    continue
+                row = db.execute("SELECT body FROM records WHERE kind='chat_run' AND id=?", (run_id,)).fetchone()
+                record = json.loads(row[0]) if row else dict(
+                    id=run_id, thread_id=thread_id, status='interrupted', partial='', events=[],
+                    started=message.get('at', int(time.time()*1000)),
+                    error='上次退出时未完成，请检查已执行的操作后再决定是否重新运行。')
+                if not row:
+                    db.execute("INSERT INTO records VALUES ('chat_run',?,?,?)", (run_id, dump(record), time.time_ns()))
+                exists = db.execute("SELECT 1 FROM messages WHERE thread_id=? "
+                                    "AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.role')='assistant'",
+                                    (thread_id, run_id)).fetchone()
+                if not exists:
+                    reply = dict(role='assistant', text=record.get('partial', ''), run_id=run_id,
+                                 status='interrupted', at=int(time.time()*1000), error=record.get('error', ''),
+                                 sources=record.get('sources', []),
+                                 tools=[v for k,v in record.get('events', []) if k=='tool'])
+                    db.execute("INSERT INTO messages(thread_id,body) VALUES (?,?)", (thread_id, dump(reply)))
+
     def remove(self, kind, ident):
         with closing(self.connect()) as db, db:
             db.execute("DELETE FROM records WHERE kind=? AND id=?", (kind, ident))
@@ -162,6 +189,21 @@ class Store:
             db.execute("INSERT OR REPLACE INTO records VALUES ('thread',?,?,?)",
                        (thread["id"], dump(dict(thread, updated=now)), time.time_ns()))
 
+    def finish_turn(self, thread, run_id, status, answer='', **details):
+        """Replace the saved input state and append its reply atomically."""
+        now = int(time.time() * 1000)
+        with closing(self.connect()) as db, db:
+            existing = db.execute("SELECT seq FROM messages WHERE thread_id=? "
+                                  "AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.role')='assistant'",
+                                  (thread['id'], run_id)).fetchone()
+            if existing:
+                return
+            db.execute("UPDATE messages SET body=json_set(body,'$.status',?) "
+                       "WHERE thread_id=? AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.role')='user'",
+                       (status, thread['id'], run_id))
+            db.execute("INSERT INTO messages(thread_id,body) VALUES (?,?)",
+                       (thread['id'], dump(dict(role='assistant', text=answer, run_id=run_id, status=status, at=now, **details))))
+
     def messages(self, ident, limit=500):
         with closing(self.connect()) as db:
             rows = db.execute("SELECT body FROM messages WHERE thread_id=? ORDER BY seq DESC LIMIT ?",
@@ -172,7 +214,8 @@ class Store:
         """Original messages with stable sequence IDs, without a rolling count limit."""
         with closing(self.connect()) as db:
             return [dict(json.loads(body), seq=seq) for seq, body in db.execute(
-                "SELECT seq,body FROM messages WHERE thread_id=? AND seq>? ORDER BY seq", (ident, after))]
+                "SELECT seq,body FROM messages WHERE thread_id=? AND seq>? "
+                "AND coalesce(json_extract(body,'$.status'),'done')='done' ORDER BY seq", (ident, after))]
 
     def chat_runs(self, thread_id):
         with closing(self.connect()) as db:

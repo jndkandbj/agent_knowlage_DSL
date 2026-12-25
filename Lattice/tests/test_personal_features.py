@@ -112,7 +112,10 @@ class PersonalFeaturesTest(unittest.TestCase):
                 self.desk.chat(dict(agent_id=agent['id'], question='停止'), job)
         record = self.desk.db.get('chat_run', job.id)
         self.assertEqual(record['status'], 'cancelled')
-        self.assertEqual(self.desk.db.messages(record['thread_id']), [])
+        messages = self.desk.db.messages(record['thread_id'])
+        self.assertEqual([m['status'] for m in messages], ['cancelled', 'cancelled'])
+        self.assertEqual(messages[0]['text'], '停止')
+        self.assertEqual(self.desk.db.context_messages(record['thread_id']), [])
 
     def test_search_knowledge_is_called_through_sdk_and_scoped(self):
         hit = dict(kb_id=self.kb, doc_id='doc', mode='rag', title='资料', text='证据')

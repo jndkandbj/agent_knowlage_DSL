@@ -48,11 +48,11 @@ function drawRail(){
  const nav=[['chat','SquarePen','新对话'],['agents','Bot','Agent 管理'],['knowledge','Library','知识库'],['flows','Workflow','工作流'],['channels','MessagesSquare','消息渠道']];
  const active=['mcp','skills','data'].includes(view)?'models':view;
  const item=([key,icon,label])=>`<button class="navbtn ${active===key&&!(key==='chat'&&current)?'active':''}" data-act="nav" data-id="${key}" title="${label}">${ico(icon,18)}<span>${label}</span>${key==='chat'?'<kbd>Ctrl N</kbd>':''}</button>`;
- rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>智枢</span>${ib('rail',rail.classList.contains('small')?'PanelLeftOpen':'PanelLeftClose','收起或展开侧栏')}</div>
+ rail.innerHTML=`<div class="brand"><img alt="" src="logo.svg"><span>智枢</span>${ib('tasks','Activity','运行中的任务')}${ib('rail',rail.classList.contains('small')?'PanelLeftOpen':'PanelLeftClose','收起或展开侧栏')}</div>
  <nav>${nav.map(item).join('')}</nav>
  <div class="historyHead">最近对话${ib('search-threads','Search','查找对话')}</div>
  <div class="history">${S.threads.map(t=>`<div class="hitem ${t.id===current&&view==='chat'?'current':''}"><button class="open elide" data-act="thread" data-id="${t.id}" title="${esc(t.agent_name+' · '+t.title)}">${esc(t.title)}</button>${ib('del-thread','Trash2','删除对话',t.id,'danger')}</div>`).join('')||'<div class="hist-empty">对话会保存在本机</div>'}</div>
- <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.5</small></div></div>`
+ <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.6</small></div></div>`
 }
 function dialog({title,html,ok='保存',save,width=550,setup,style='primary',cancel='取消'}){
  return new Promise(resolve=>{
@@ -208,24 +208,70 @@ async function removeItem(kind,id){
  if(kind==='thread'){if(current===id)await navigate('chat');return}
  if(kind==='model')showModels();if(kind==='agent')showAgents();if(kind==='flow')await navigate('flows')
 }
-async function runJob(action,payload,receive=()=>{}){
+function savedTask(value){
+ try{if(value===null)sessionStorage.removeItem('lattice-task');else if(value)sessionStorage.setItem('lattice-task',JSON.stringify(value));else return JSON.parse(sessionStorage.getItem('lattice-task')||'null')}catch{return null}
+}
+async function runJob(action,payload,receive=()=>{},existing=null){
  if(busy)throw Error('已有任务正在运行');
  busy={id:''};bridge?.postMessage('busy');
+ let terminal=false;
  try{
-  busy=await api(action,payload);
-  let offset=0,last='';
+  if(existing)busy=existing;
+  else{
+   const request_id=payload.request_id||crypto.randomUUID();
+   savedTask({action,request_id});
+   busy=await api(action,{...payload,request_id});
+  }
+  savedTask({id:busy.id,action});
+  let offset=0,last='',failures=0;
   while(true){
-   let res=await api('poll',{id:busy.id,offset});offset=res.offset;
+   let res;
+   try{res=await api('poll',{id:busy.id,offset});failures=0}
+   catch(e){
+    if(!(e instanceof TypeError)||++failures>30)throw e;
+    toast('连接中断，正在重连当前任务');await sleep(1000);continue
+   }
+   offset=res.offset;
    for(const [kind,data] of res.events)receive(kind,data);
    if(res.approval&&res.approval.id!==last){
     const a=res.approval;last=a.id;
     const accepted=await dialog({title:'允许这次操作？',html:`<strong>${esc(a.tool)}</strong><pre class="scriptPreview">${esc(a.details)}</pre><div class="notice warn">命令和 MCP 服务具有当前 Windows 用户权限，请先检查具体内容。</div>`,ok:'允许本次',cancel:'拒绝',width:690});
-    await api('respond',{id:busy.id,request:a.id,accepted})
+    try{await api('respond',{id:busy.id,request:a.id,accepted})}catch(e){toast(e.message||'审批已经结束')}
    }
+   if(res.state!=='running')terminal=true;
    if(res.state==='error')throw Error(res.error);
    if(res.state==='cancelled')throw Error('已停止');
    if(res.state==='done')return res.out;
    await sleep(125)
   }
- }finally{busy=null;bridge?.postMessage('idle')}
+ }finally{if(terminal)savedTask(null);busy=null;bridge?.postMessage('idle')}
+}
+async function recoverTask(selected=null){
+ const tasks=await api('tasks'),saved=savedTask();
+ let task=selected||tasks.find(t=>t.id===saved?.id||saved?.request_id&&t.request_id===saved.request_id)||tasks.find(t=>t.state==='running');
+ if(!task){
+  if(saved){savedTask(null);toast('上次服务已结束，原提问保存在对话中。请核对执行结果后手动重试')}
+  return false
+ }
+ if(task.kind==='chat'&&!task.thread_id){await sleep(100);task=(await api('tasks')).find(t=>t.id===task.id)||task}
+ view='tasks';current=task.thread_id||'';drawRail();
+ page('已重新连接任务','恢复输出和控制，执行中的操作保持原状态。',btn('cancel','Square','停止'),'<div id="recoverStatus" class="notice">正在恢复事件…</div><div id="recoverTools"></div><div id="recoverText" class="markdown"></div><div id="recoverSources"></div>');
+ let output='',thread=task.thread_id||'';
+ try{
+  const result=await runJob(task.kind,{},(kind,v)=>{
+   if(kind==='chat_run')thread=v.thread_id;
+   if(kind==='delta'||kind==='log'){output+=String(v);$('#recoverText').innerHTML=md(output)}
+   if(kind==='tool')$('#recoverTools').insertAdjacentHTML('beforeend',toolLine(v));
+   if(kind==='sources')$('#recoverSources').innerHTML=showRefs(v);
+   if(kind==='step')$('#recoverTools').insertAdjacentHTML('beforeend',`<pre>${esc(v.output)}</pre>`);
+   if(kind==='budget')$('#recoverStatus').textContent=`模型请求 ${v.calls} 次 · 工具 ${v.tool_calls} 次 · 预算计量 ${v.charged_tokens}`;
+  },task);
+  thread=result?.thread_id||thread;
+ }catch(e){await dialog({title:'任务已停止或连接结束',html:`<p>${esc(e.message)}</p><p>已完成操作可能仍然有效。重新执行前请先检查文件和运行记录。</p>`,ok:'知道了',cancel:''})}
+ await refresh();await navigate('chat',thread);return true
+}
+async function showTasks(){
+ const tasks=(await api('tasks')).filter(t=>t.state==='running');
+ const selected=await dialog({title:'运行中的任务',ok:'关闭',cancel:'',html:tasks.map(t=>`<button type="submit" class="btn" data-task="${esc(t.id)}">${esc(t.kind)} · ${esc(t.id.slice(0,10))} · 连接</button>`).join('')||'<p>没有运行中的任务</p>',setup:el=>{$$('[data-task]',el).forEach(b=>b.onclick=()=>{el.choice=tasks.find(t=>t.id===b.dataset.task);})},save:(_,el)=>el.choice||false});
+ if(selected)await recoverTask(selected);
 }

@@ -118,7 +118,7 @@ class EngineTest(unittest.TestCase):
         path, headers, body = records[0]
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
-        self.assertEqual(headers["User-Agent"], "Lattice/0.5")
+        self.assertEqual(headers["User-Agent"], "Lattice/0.6")
         self.assertNotIn("tools", body)
         self.assertEqual(body["messages"], history)
 
@@ -134,7 +134,9 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(answer, "先查看。\n\n完成。")
         self.assertEqual("".join(data for k, data in self.events if k == "delta"), answer)
         self.assertNotIn("内部中间数据", repr(self.events))
-        self.assertEqual(records[-1][2]["messages"][-1]["content"], "线索")
+        from file_changes import digest
+        self.assertEqual(records[-1][2]["messages"][-1]["content"],
+                         "文件 SHA256 " + digest((self.root / "a.txt").read_bytes()) + "\n\n线索")
         self.assertEqual(records[-1][2]["messages"][-2]["reasoning_content"], "内部中间数据")
 
     def test_anthropic_native_tools(self):
@@ -268,12 +270,17 @@ class EngineTest(unittest.TestCase):
         denied = self.simulate([call], ["write"])
         self.assertIn("拒绝", denied[0])
         self.assertFalse((self.root / "d").exists())
-        both = self.simulate([call, call], ["write"], approve=self.approve)
+        changed_call = ("write_file", {"path": "d/demo.md", "content": "更新后的文件内容"})
+        both = self.simulate([call, changed_call], ["write"], approve=self.approve)
         self.assertIn("已写入", both[1])
-        self.assertEqual((self.root / "d" / "demo.md").read_text(encoding="utf-8"), "文件内容")
+        self.assertEqual((self.root / "d" / "demo.md").read_text(encoding="utf-8"), "更新后的文件内容")
         self.assertEqual(len(self.approved), 2)
         self.assertIn("文件内容", self.approved[0][1])
-        self.assertIn("覆盖", self.approved[1][1])
+        self.assertIn("原 SHA256", self.approved[1][1])
+        self.assertIn("新 SHA256", self.approved[1][1])
+        self.assertIn("---", self.approved[1][1])
+        self.assertIn("-文件内容", self.approved[1][1])
+        self.assertIn("+更新后的文件内容", self.approved[1][1])
 
     def test_change_while_waiting(self):
         path = self.root / "demo.txt"

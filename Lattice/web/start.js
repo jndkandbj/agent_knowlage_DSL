@@ -36,6 +36,10 @@ async function handleAction(b){
   case 'bind-agent':return navigate('channels',{target_type:'agent',agent_id:id});
   case 'copy-name':return copyText(lookup(S.agents,id)?.name||'');
   case 'copy-path':return copyText(S.data_dir);
+  case 'tasks':return showTasks();
+  case 'task-budget':return editTaskBudget();
+  case 'file-changes':return showFileChanges();
+  case 'retry-chat':return retryChat(id);
   case 'chat-context':return editChatContext();
   case 'chat-preferences':return editPreferences();
   case 'chat-runs':return showChatRuns(id||current);
@@ -99,7 +103,7 @@ document.addEventListener('keydown',e=>{
  if(k==='k'){e.preventDefault();if(!busy)findThread().catch(e=>toast(e.message))}
 });
 (async()=>{
- try{await refresh();await navigate('chat');document.body.dataset.ready='true'}
+ try{await refresh();if(!await recoverTask())await navigate('chat');document.body.dataset.ready='true'}
  catch(e){main.innerHTML=empty('CircleAlert','启动失败',e.message)}
 })();
 }

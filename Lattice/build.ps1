@@ -17,7 +17,7 @@ if (!$SitePackages) {
 $root = [IO.Directory]::GetParent($PSScriptRoot).FullName
 $work = Join-Path $root '.work'
 $target = Join-Path $root 'Lattice-Windows'
-if ($SideBySide) { $target = Join-Path $root 'Lattice-Windows-v0.5' }
+if ($SideBySide) { $target = Join-Path $root 'Lattice-Windows-v0.6' }
 $archive = Join-Path $root 'Lattice-Windows-x64.zip'
 $sdk = Join-Path $work 'webview'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

@@ -15,7 +15,7 @@ def body(value):
 
 class HttpErrorTest(unittest.TestCase):
     def test_actual_app_user_agent(self):
-        self.assertEqual(USER_AGENT, "Lattice/0.5")
+        self.assertEqual(USER_AGENT, "Lattice/0.6")
 
     def test_disabled_key_is_actionable(self):
         error = http_error(401, body({"code": "API_KEY_DISABLED", "message": "API key is disabled"}))

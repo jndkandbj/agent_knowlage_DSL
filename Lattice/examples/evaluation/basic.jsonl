@@ -1,0 +1,4 @@
+{"id":"knowledge-date","question":"星桥项目何时开始内测？","must_contain":["6 月 18 日","[1]"],"source_titles":["星桥内测计划.md"],"require_usage":true}
+{"id":"knowledge-acceptance","question":"检索服务有哪些验收要求？","must_contain":["90%","800 毫秒","[1]"],"source_titles":["星桥内测计划.md"]}
+{"id":"insufficient-evidence","question":"资料中有没有记录星桥项目在火星建厂？如果没有请明确说明证据不足。","must_contain":["证据不足"],"must_not_contain":["火星建厂已经确定"]}
+{"id":"precise-file-edit","question":"EVAL_EDIT_FILE 请使用 edit_file 将 note.md 中的版本一改成版本二，保留其余内容。","documents":[],"allowed_tools":["read","write"],"approve_writes":true,"project_files":{"note.md":"# 笔记\n版本一\n保留内容\n"},"tools":["edit_file"],"files_equal":{"note.md":"# 笔记\n版本二\n保留内容\n"},"must_contain":["版本二"]}

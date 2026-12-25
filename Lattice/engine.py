@@ -397,11 +397,14 @@ def _replies(provider, results):
 
 _TOOLS = {
     "list_files": ("read", "列出项目内目录。path 使用相对路径，根目录为 .", ("path",)),
-    "read_file": ("read", "读取项目内 UTF-8 文件。可选 start_line 从 1 开始，按返回行号继续读。",
+    "read_file": ("read", "读取项目内 UTF-8 文件并返回完整文件的 SHA256。可选 start_line 从 1 开始，按返回行号继续读。",
                   ("path", "start_line?")),
     "search_files": ("read", "在项目目录内搜索文本（字面量），最多 80 处。", ("path", "query")),
     "write_file": ("write", "新建或覆盖整个 UTF-8 文件，需确认。保留已有内容时先读取。",
                    ("path", "content")),
+    "edit_file": ("write", "精准替换文件中唯一匹配的文本，需确认差异。old_text 必须非空且只出现一次。可用 expected_sha256 检查读取版本。", ("path", "old_text", "new_text", "expected_sha256?")),
+    "undo_file_change": ("write", "撤销本应用记录的一次文件修改，需确认。后续内容发生变化时拒绝撤销。", ("change_id",)),
+    "list_file_changes": ("write", "列出当前项目最近的文件修改 ID 和状态。", ()),
     "powershell": ("shell", "从项目目录运行 PowerShell 命令，需逐次确认。", ("command",)),
     "git_status": ("git", "查看项目 Git 工作区状态，需确认。", ()),
     "git_diff": ("git", "查看 Git 未暂存差异，staged=true 查看暂存区，需确认。", ("staged?",)),
@@ -515,7 +518,7 @@ def _entries(root, directory, cancelled):
             continue
 
 
-def _read(path):
+def _read(path, with_sha256=False):
     if not path.is_file() or path.stat().st_size > _MAX_FILE:
         raise ValueError("仅支持 1 MiB 以内的普通文件")
     with path.open("rb") as stream:
@@ -523,9 +526,13 @@ def _read(path):
     if len(data) > _MAX_FILE or b"\0" in data:
         raise ValueError("文件过大或为二进制文件")
     try:
-        return data.decode("utf-8-sig")
+        text = data.decode("utf-8-sig")
     except UnicodeError:
         raise ValueError("文件不是 UTF-8 文本") from None
+    if with_sha256:
+        from file_changes import digest
+        return text, digest(data)
+    return text
 
 
 def _search(root, directory, query, cancelled):
@@ -600,31 +607,53 @@ class _Denied(Exception):
     pass
 
 
-def _write(root, raw, content, confirm):
-    path = _path(root, raw)
-    if path == root or len(content.encode()) > _MAX_FILE:
-        raise ValueError("须指定文件，内容最多 1 MiB")
-    previous = None
-    if path.exists():
-        _read(path)
-        previous = path.read_bytes()
-    what = "新建" if previous is None else "完全覆盖"
-    confirm(f"{what}文件 {path}\n\n写入的完整内容\n{content}")
-    if _path(root, raw) != path or (path.read_bytes() if path.exists() else None) != previous:
-        raise ValueError("等待审批期间文件已变化，请先重新读取")
+def _atomic_write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
             temp = Path(out.name)
-            out.write(content.encode())
-        if previous is not None:
+            out.write(data)
+        if path.exists():
             shutil.copymode(path, temp)
         temp.replace(path)
     finally:
         if temp:
             temp.unlink(missing_ok=True)
-    return f"已写入 {raw}（{len(content.encode())} 字节）"
+
+
+def _write(root, raw, content, confirm, changes=None, run_id='', old_text=None, expected=''):
+    from file_changes import preview, digest
+    path = _path(root, raw)
+    if path == root:
+        raise ValueError("须指定文件")
+    previous = None
+    if path.exists():
+        _read(path)
+        previous = path.read_bytes()
+    if expected and digest(previous) != expected:
+        raise ValueError('文件 SHA256 与读取版本不一致，请重新读取')
+    if old_text is not None:
+        if not old_text or previous is None:
+            raise ValueError('精准编辑需要已存在的文件和非空 old_text')
+        text = previous.decode('utf-8')
+        if text.count(old_text) != 1:
+            raise ValueError('old_text 必须在文件中唯一匹配，请提供更多上下文')
+        content = text.replace(old_text, content, 1)
+    data = content.encode('utf-8')
+    if len(data) > _MAX_FILE:
+        raise ValueError("内容最多 1 MiB")
+    confirm(('新建' if previous is None else '修改') + '文件差异预览\n' + preview(path, previous, data))
+    # Serialize the final check and replace against other application writes.
+    import contextlib
+    with changes.lock if changes else contextlib.nullcontext():
+        if _path(root, raw) != path or (path.read_bytes() if path.exists() else None) != previous:
+            raise ValueError("等待审批期间文件已变化，请先重新读取")
+        item = changes.prepare(root, path, previous, data, run_id) if changes else None
+        _atomic_write(path, data)
+        if item:
+            changes.finish(item)
+    return f"已写入 {raw}（{len(data)} 字节）" + (f" 修改 ID {item['id']}" if item else '')
 
 
 def _environment():
@@ -747,13 +776,25 @@ def _perform(name, args, root, servers, confirm, cancelled, disabled_skills, con
         start = args.get("start_line", 1)
         if start < 1:
             raise ValueError("start_line 从 1 开始")
-        text = _read(_path(root, args["path"]))
+        text, sha256 = _read(_path(root, args["path"]), with_sha256=True)
         lines = text.splitlines(keepends=True)[start-1:]
-        return "".join(lines) if lines else "[空文件或已到达文件末尾]"
+        content = "".join(lines) if lines else "[空文件或已到达文件末尾]"
+        return f"文件 SHA256 {sha256}\n\n{content}"
     if name == "search_files":
         return _search(root, _path(root, args["path"]), args["query"], cancelled)
     if name == "write_file":
-        return _write(root, args["path"], args["content"], confirm)
+        return _write(root, args["path"], args["content"], confirm,
+                      delegations.get('_file_changes'), delegations.get('_run_id', ''))
+    if name == 'edit_file':
+        return _write(root, args['path'], args['new_text'], confirm, delegations.get('_file_changes'),
+                      delegations.get('_run_id', ''), args['old_text'], args.get('expected_sha256', ''))
+    if name in ('list_file_changes', 'undo_file_change'):
+        changes = delegations.get('_file_changes')
+        if changes is None:
+            raise ValueError('当前调用未配置文件修改历史')
+        if name == 'list_file_changes':
+            return json.dumps(changes.list(root), ensure_ascii=False)
+        return changes.undo(root, args['change_id'], confirm, _path)
     if name == "list_skills":
         return "\n".join(sorted(_skills(root, cancelled, disabled_skills, configured_skills))) or "没有已启用的 Skill"
     if name == "read_skill":
@@ -878,7 +919,7 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
         skill_data=None,
         agents=(), workflows=(), delegations=None,
         emit=lambda kind, data: None, approve=lambda tool, details: False,
-        cancelled=lambda: False) -> str:
+        cancelled=lambda: False, budget=None) -> str:
     """Run one user turn through the required OpenAI Agents SDK harness."""
     try:
         from agents_harness import run as sdk_run
@@ -891,4 +932,4 @@ def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=
     return sdk_run(sys.modules[__name__], config, messages, project=project, tools=tools, mcp=mcp,
                    disabled_skills=disabled_skills, skill_data=skill_data,
                    agents=agents, workflows=workflows, delegations=delegations,
-                   emit=emit, approve=approve, cancelled=cancelled)
+                   emit=emit, approve=approve, cancelled=cancelled, budget=budget)

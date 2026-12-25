@@ -13,3 +13,6 @@ node_modules/
 *.sqlite3*
 *.sqlite
 *.db
+
+/Lattice/reports/
+/Lattice/eval-model*.json
