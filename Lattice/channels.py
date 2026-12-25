@@ -438,6 +438,7 @@ class Gateway:
             raise ValueError("请检查回调端口。")
         self.port, self.ask, self.log = port, ask, log
         self._server = None
+        self._thread = None
         self._lock = threading.Lock()
         self._routes = {}
         for item in configs:
@@ -462,9 +463,17 @@ class Gateway:
         with self._lock:
             if not self._server:
                 callbacks = _Callbacks(self._routes, self.ask, self.log)
-                self._server = _Server(self.port, callbacks)
-                self.port = self._server.server_port
-                threading.Thread(target=self._server.serve_forever, args=(0.1,), daemon=True).start()
+                server = _Server(self.port, callbacks)
+                thread = threading.Thread(target=server.serve_forever, args=(0.1,),
+                                          daemon=True, name="lattice-gateway")
+                try:
+                    thread.start()
+                except BaseException:
+                    callbacks.inbox.close()
+                    server.server_close()
+                    raise
+                self._server, self._thread = server, thread
+                self.port = server.server_port
         return self.port
 
     def stop(self):
@@ -472,8 +481,9 @@ class Gateway:
             if self._server:
                 self._server.callbacks.inbox.close()
                 self._server.shutdown()
+                self._thread.join()
                 self._server.server_close()
-                self._server = None
+                self._server, self._thread = None, None
 
 
 def _link_post(token, method, body):

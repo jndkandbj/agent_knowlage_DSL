@@ -4,6 +4,7 @@ import hashlib
 from http.client import HTTPConnection
 import json
 from threading import Event
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -106,8 +107,59 @@ class GatewayTest(unittest.TestCase):
         self.assertTrue(self.gateway.running)
         self.assertEqual(self.gateway.start(), self.gateway.port)
         self.assertEqual(self.gateway._server.server_address[0], "127.0.0.1")
-        self.gateway.stop()
+        server, thread = self.gateway._server, self.gateway._thread
+        close = server.server_close
+
+        def close_after_join():
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(server.callbacks.inbox.closed.is_set())
+            close()
+
+        with patch.object(server, "server_close", side_effect=close_after_join):
+            self.gateway.stop()
         self.assertFalse(self.gateway.running)
+        self.assertFalse(thread.is_alive())
+        self.assertIsNone(self.gateway._thread)
+        self.assertIsNone(self.gateway._server)
+        self.gateway.stop()
+
+    def test_gateway_repeated_lifecycle_has_no_thread_exceptions(self):
+        failures = []
+        previous = threading.excepthook
+        threading.excepthook = lambda args: failures.append(args.exc_value)
+        try:
+            for _ in range(4):
+                self.gateway.start()
+                thread = self.gateway._thread
+                self.gateway.stop()
+                self.assertFalse(thread.is_alive())
+                self.assertIsNone(self.gateway._server)
+                self.assertIsNone(self.gateway._thread)
+        finally:
+            threading.excepthook = previous
+        self.assertEqual(failures, [])
+
+    def test_gateway_start_failure_closes_resources_and_can_retry(self):
+        self.gateway.stop()
+        created = []
+
+        class StartFailure:
+            def __init__(self, target, args, **kwargs):
+                self.target, self.args = target, args
+                created.append(self)
+
+            def start(self):
+                raise RuntimeError("simulated thread start failure")
+
+        with patch("channels.threading.Thread", StartFailure):
+            with self.assertRaisesRegex(RuntimeError, "simulated thread start failure"):
+                self.gateway.start()
+        self.assertIsNone(self.gateway._server)
+        self.assertIsNone(self.gateway._thread)
+        server = created[0].target.__self__
+        self.assertTrue(server.callbacks.inbox.closed.is_set())
+        self.assertEqual(server.socket.fileno(), -1)
+        self.assertGreater(self.gateway.start(), 0)
         self.gateway.stop()
 
     def test_flow_routing_and_allowlists(self):

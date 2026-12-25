@@ -62,22 +62,21 @@ async function handleAction(b){
  }
 }
 function showLauncher(){
- const packaged=/\/app\/web\/index\.html$/i.test(location.pathname);
- const exe=new URL(packaged?'../../Lattice.exe':'../../Lattice-Windows/Lattice.exe',location.href);
- const path=(exe.hostname?'\\\\'+exe.hostname:'')+decodeURIComponent(exe.pathname).replace(/^\/(?=[A-Za-z]:)/,'').replaceAll('/','\\');
+ const command='python -m pip install -r requirements.txt\npython app.py';
  rail.hidden=true;
  main.className='launcher';
  main.innerHTML=`<section class="card">
    <div class="row"><img src="logo.svg" width="30" height="30" alt=""><strong>智枢智能工作台</strong></div>
-   <h1>请双击 Lattice.exe 启动</h1>
+   <h1>请先启动网页端服务</h1>
    <p>你打开了界面文件 index.html。浏览器无法通过这个文件启动本地服务。</p>
-   <p>在文件资源管理器中打开 <strong>Lattice-Windows</strong> 文件夹，双击 <strong>Lattice.exe</strong>。也可以将下面的路径粘贴到资源管理器地址栏，按回车启动。</p>
-   <code class="notice" id="launcherPath"></code>
-   <button type="button" class="btn primary" id="copyLauncherPath">复制程序路径</button>
-   <small class="muted">找不到程序？请先完整解压 Lattice-Windows-x64.zip。</small>
+   <p>安装 Python 3.12 或更高版本后，在 <strong>Lattice</strong> 应用目录打开 PowerShell，执行下面的命令。</p>
+   <pre class="notice"><code id="launcherCommand"></code></pre>
+   <button type="button" class="btn primary" id="copyLauncherCommand">复制启动命令</button>
+   <p>服务启动后，用浏览器打开终端输出的完整 <strong>http://127.0.0.1:端口/#令牌</strong> 地址，保留令牌。</p>
+   <small class="muted">保持终端运行，按 Ctrl+C 停止服务。网页端无需桌面打包。</small>
  </section>`;
- $('#launcherPath').textContent=path;
- $('#copyLauncherPath').onclick=()=>copyText(path)
+ $('#launcherCommand').textContent=command;
+ $('#copyLauncherCommand').onclick=()=>copyText(command)
 }
 if(filePreview){
  showLauncher()

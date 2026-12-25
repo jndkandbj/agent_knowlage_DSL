@@ -900,97 +900,19 @@ def _action(name, args, root, schemas, servers, emit, approve, cancelled, key, d
     return _result(_sanitize(output, key)), state != "done"
 
 
-def _legacy_run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(), disabled_skills=(),
-        skill_data=None,
-        agents=(), workflows=(), delegations=None,
-        emit=lambda kind, data: None, approve=lambda tool, details: False,
-        cancelled=lambda: False) -> str:
-    """Run one user turn. The return value equals the concatenated delta events.
-
-    Pass no tools for workflows and remote channels. Knowledge and previous
-    messages are explicitly scoped by the caller. Side effects require approve
-    to return the literal True on every invocation.
-    """
-    _check(cancelled)
-    provider, model, key, url, headers = _endpoint(config)
-    system, turns = _history(provider, messages)
-    root = None
-    servers = {}
-    if tools:
-        if not isinstance(tools, (list, tuple, set, frozenset)) or set(tools) - {s[0] for s in _TOOLS.values()}:
-            raise ValueError("未知的项目工具类别")
-        root = project_root(project) if project else Path(tempfile.gettempdir()).resolve()
-        if "mcp" in tools:
-            for server in mcp or ():
-                label = server.get("name") if isinstance(server, dict) else None
-                if not isinstance(label, str) or not label.strip() or label in servers:
-                    raise ValueError("MCP 服务须有唯一的名称")
-                servers[label] = server
-    schemas = _schemas(tools or (), servers, agents, workflows)
-    adapter = {"openai": _openai, "anthropic": _anthropic, "gemini": _gemini}[provider]
-    count = 0
-    answer = []
-    for _ in range(_MAX_STEPS):
-        _check(cancelled)
-        start = len(answer)
-
-        def show(content):
-            if not isinstance(content, str):
-                raise ValueError("invalid response")
-            if not content:
-                return
-            _check(cancelled)
-            if start and len(answer) == start:
-                content = "\n\n" + content
-            answer.append(content)
-            emit("delta", content)
-
-        body = _payload(provider, model, system, turns, list(schemas.values()))
-        try:
-            with contextlib.closing(_stream(url, headers, body, cancelled, key)) as events:
-                reply, calls = adapter(events, show)
-        except (TypeError, AttributeError, KeyError, IndexError, ValueError):
-            raise RuntimeError("模型响应格式与所选协议不符") from None
-        _check(cancelled)
-        if not calls:
-            if len(answer) == start:
-                raise RuntimeError("模型没有返回可见的回答")
-            return "".join(answer)
-        if not schemas:
-            raise RuntimeError("本次会话未启用工具，已阻止模型的工具请求")
-        if count + len(calls) > _MAX_CALLS or _ == _MAX_STEPS - 1:
-            raise RuntimeError("已达到本轮工具调用上限，请确认已完成的步骤后再继续")
-        count += len(calls)
-        turns.append(reply)
-        results = []
-        for cid, name, args in calls:
-            if not isinstance(name, str) or not name:
-                raise RuntimeError("模型工具请求缺少名称")
-            output, failed = _action(name, args, root, schemas, servers, emit, approve, cancelled, key,
-                                     disabled_skills, skill_data, delegations or {})
-            results.append((cid, name, output, failed))
-        turns.extend(_replies(provider, results))
-    raise RuntimeError("已达到本轮工具调用上限")
-
-
 def run(config: dict, messages: list[dict], *, project: str = "", tools=(), mcp=(), disabled_skills=(),
         skill_data=None,
         agents=(), workflows=(), delegations=None,
         emit=lambda kind, data: None, approve=lambda tool, details: False,
         cancelled=lambda: False) -> str:
-    """Run one user turn through OpenAI Agents SDK.
-
-    The migration copy keeps the previous implementation as ``_legacy_run``
-    for a safe fallback when the bundled SDK is unavailable.  The public
-    contract remains unchanged for ``desk.py`` and channel callers.
-    """
+    """Run one user turn through the required OpenAI Agents SDK harness."""
     try:
         from agents_harness import run as sdk_run
-    except (ImportError, ModuleNotFoundError):
-        return _legacy_run(config, messages, project=project, tools=tools, mcp=mcp,
-                           disabled_skills=disabled_skills, skill_data=skill_data,
-                           agents=agents, workflows=workflows, delegations=delegations,
-                           emit=emit, approve=approve, cancelled=cancelled)
+    except ImportError as exc:
+        raise RuntimeError(
+            "Agents SDK 或其依赖未安装完整。请在 Lattice 目录运行 "
+            "python -m pip install -r requirements.txt 后重启服务"
+        ) from exc
     import sys
     return sdk_run(sys.modules[__name__], config, messages, project=project, tools=tools, mcp=mcp,
                    disabled_skills=disabled_skills, skill_data=skill_data,

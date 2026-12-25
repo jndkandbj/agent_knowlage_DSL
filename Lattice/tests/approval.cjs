@@ -3,6 +3,7 @@ const {chromium}=require('playwright');
 const {spawn}=require('node:child_process'),fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict'), http=require('node:http');
 const root=path.resolve(__dirname,'../..'),build=process.env.LATTICE_TEST_BUILD||path.join(root,'Lattice-Windows');
+const source=process.argv.includes('--source');
 const tmp=fs.mkdtempSync(path.join(root,'.work','tool-e2e-'));
 console.log(tmp);
 const project=path.join(tmp,'测试项目'),target=path.join(project,'记录.txt');
@@ -59,7 +60,7 @@ const mock=http.createServer(async(req,res)=>{
     'runpy.run_path("app.py",run_name="__main__")'
    ].join('\n');
    const env={...process.env,HTTP_PROXY:'',HTTPS_PROXY:'',NO_PROXY:'*',LATTICE_EMBED_BASE_URL:'',LATTICE_EMBED_MODEL:'',LATTICE_EMBED_API_KEY:'',TEMP:tmp,TMP:tmp};
-   child=spawn(path.join(build,'runtime/python.exe'),['-B','-X','utf8','-u','-c',guard,'--desktop','--data',path.join(tmp,'data')],{cwd:path.join(build,'app'),windowsHide:true,env});
+   child=spawn(source?'python':path.join(build,'runtime/python.exe'),['-B','-X','utf8','-u','-c',guard,'--desktop','--data',path.join(tmp,'data')],{cwd:source?path.join(root,'Lattice'):path.join(build,'app'),windowsHide:true,env});
    child.stderr.pipe(process.stderr);
    const url=(await new Promise((ok,fail)=>{child.stdout.once('data',ok);child.once('exit',fail)})).toString().trim();
    browser=await chromium.launch({channel:'msedge',headless:true,env,args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});

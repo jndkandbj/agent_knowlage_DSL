@@ -1,10 +1,10 @@
-# 智枢智能工作台 · 网页端预览版 0.3
+# 智枢智能工作台 · 网页端预览版 0.4
 
 在本机创建知识库，给每个 Agent 选定资料范围，再从对话、Python 工作流或消息渠道调用它。智枢独立运行，知识库设计参考了 WeKnora 的检索融合、Wiki 和图谱处理方式，采用适合单人使用的本地实现。
 
 ## 网页端运行
 
-这个项目本身就是网页端应用。无需 WebView2、桌面安装包或 CPython 嵌入运行库，安装 Python 3.12 或更高版本和项目依赖后，在项目根目录运行：
+这个项目本身就是网页端应用。网页端无需 WebView2、桌面安装包或 CPython 嵌入运行库。在 Windows 上安装 Python 3.12 或更高版本后，进入仓库的 `Lattice` 应用目录，执行以下命令。依赖包含 `openai-agents==0.30.0` 和 `pypdf==6.21.4`。
 
 ~~~powershell
 python -m pip install -r requirements.txt
@@ -12,9 +12,41 @@ python app.py
 ~~~
 
 终端会输出一个 `http://127.0.0.1:端口/#令牌` 地址。把完整地址复制到浏览器即可打开工作台。按 `Ctrl+C` 停止服务。桌面封装和 `build.ps1` 仅用于需要单文件 Windows 程序的场景，网页端运行不依赖它们。
-## 0.3 更新概览
 
-- Agent harness 已迁移到 `openai-agents==0.30.0`。网页层和 `Desk.complete()` 的调用契约保持不变，OpenAI、Anthropic、Gemini、工具权限、审批、MCP、Skills、子 Agent 和工作流继续由现有适配层处理。
+## 0.4 更新概览
+
+- SDK 模型适配器逐段生成增量事件，工具通过工作线程执行，保留顺序执行和逐次审批。SDK 仅注册当前已授权的工具，清理适配层迁移残留。
+- `openai-agents==0.30.0` 为必需依赖，缺失时显示安装提示并停止该次模型调用。默认关闭 tracing，补充 SDK、审批、取消、流式和三种模型协议的专项测试。
+- Gateway 关闭时等待服务线程退出后再关闭 socket，修复模型发现测试中的 HTTP 服务关闭顺序。README 和页面提示统一使用浏览器启动方式，应用版本更新为 0.4。
+
+## Agents SDK 运行层
+
+`agents_harness.py` 是长期保留的应用与 SDK 适配层。SDK 的 `Runner`、`Agent` 和 `FunctionTool` 负责模型轮次循环及工具分发。`engine.py` 负责 OpenAI 兼容、Anthropic 和 Gemini 协议请求及 SSE 解析，继续实施工具权限、审批、MCP、Skills、子 Agent、工作流和取消控制。网页层继续调用原有的 `Desk.complete()`。
+
+授权后的工具集合同时用于 SDK 注册和服务商请求，工具执行处继续校验权限。模型返回多个工具调用时仍依次执行。同步文件、终端、MCP 和工作流调用在线程中运行，避免阻塞 SDK 事件循环。
+
+SDK 接收模型适配器逐段产生的可见文本事件。工具请求须在模型正常完成响应后才会执行。取消或提前关闭流会停止适配器消费者并释放有界队列，底层等待网络读取的 HTTP 线程可能持续到请求结束或网络超时。取消无法撤销已完成的操作。
+
+### Tracing 与隐私
+
+默认设置 `tracing_disabled=True`，该运行不会通过 SDK tracing 导出追踪数据。调试时可以在启动服务前显式开启。
+
+~~~powershell
+$env:LATTICE_AGENTS_TRACING="1"
+python app.py
+~~~
+
+开启后 SDK 的默认追踪导出器会向 OpenAI 发送追踪数据，需要有效的 `OPENAI_API_KEY` 或单独配置 SDK 追踪凭据。第三方模型密钥不会自动用于追踪导出。应用始终设置 `trace_include_sensitive_data=False`，关闭 SDK 对模型输入输出、工具参数及结果等敏感字段的常规记录。Agent 名称、工具名称、耗时、状态、错误等元数据仍可能被发送，开启前应确认数据分享范围，错误和自定义元数据也可能含业务信息。自定义协议适配器不创建完整的模型生成追踪。
+
+清除开关后重启服务即可恢复默认设置。
+
+~~~powershell
+Remove-Item Env:LATTICE_AGENTS_TRACING -ErrorAction SilentlyContinue
+python app.py
+~~~
+
+## 现有功能
+
 - 对话区支持上传 PNG、JPG、GIF、WebP、文本、PDF、DOCX、PPTX 和 XLSX。每条消息最多 8 个附件，单个最多 8 MiB，合计最多 12 MiB。图片会作为图片材料发送，文档会提取文字后发送。单个附件最多提取 240000 字符，每条消息累计最多提取 600000 字符。
 - MCP 和 Skills 在设置中分别管理。可以新建、搜索、编辑、启停和导入 ZIP。Skill ZIP 必须包含一个 `SKILL.md`，MCP ZIP 会保留压缩包内的启动文件和附属文件。
 - 新建或编辑 Agent 时，可以选择知识库、MCP、Skill、子 Agent 和工作流。资源管理与 Agent 绑定分开，绑定关系会显示在设置列表中。
@@ -58,10 +90,14 @@ result = ask("验收专员", f"请根据验收标准核对以下资料。\n{fact
 
 ## 开发测试
 
-网页端源码不需要桌面打包即可运行。安装 `requirements.txt` 后，在项目根目录执行：
+网页端源码不需要桌面打包即可运行。安装 `requirements.txt` 后，在 `Lattice` 应用目录执行以下命令。
 
 ~~~powershell
 python -m unittest discover -s tests -v
 ~~~
 
-测试使用临时数据目录和本机模拟服务，无需真实密钥或消息账号。
+测试使用临时数据目录和本机模拟服务，无需真实密钥或消息账号。`test_agents_harness.py` 强制使用已安装的 SDK，缺少依赖时会失败，覆盖真实 SDK 事件、授权范围、顺序执行、审批、取消、多协议及 tracing 默认设置。测试 tracing 时使用内存处理器，不向外部导出。
+
+## 可选桌面封装
+
+`build.ps1` 保留为可选构建入口，网页端用户无需执行。构建需要 Windows .NET C# 编译器、匹配 CPython 3.13 的嵌入运行库和依赖，以及 WebView2 构建材料。路径、架构与版本要求以 `build.ps1` 开头的检查为准。Python 3.12 下安装的二进制依赖不能直接用于 3.13 发布包。本次 0.4 更新验证网页端源码运行，未执行桌面打包。

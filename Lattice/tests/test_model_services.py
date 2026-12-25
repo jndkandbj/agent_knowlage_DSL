@@ -46,8 +46,10 @@ class ModelServicesTest(unittest.TestCase):
     def setUpClass(cls):
         cls.http = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
         cls.http.base = f"http://127.0.0.1:{cls.http.server_port}/v1"
-        threading.Thread(target=cls.http.serve_forever, args=(0.02,), daemon=True).start()
+        cls.thread = threading.Thread(target=cls.http.serve_forever, args=(0.02,), daemon=True)
+        cls.thread.start()
         cls.addClassCleanup(cls.http.server_close)
+        cls.addClassCleanup(cls.thread.join)
         cls.addClassCleanup(cls.http.shutdown)
 
     def setUp(self):
@@ -94,7 +96,7 @@ class ModelServicesTest(unittest.TestCase):
         path, headers, data = self.http.calls[0]
         self.assertEqual(path, "/v1/rerank")
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
-        self.assertEqual(headers["User-Agent"], "Lattice/0.3")
+        self.assertEqual(headers["User-Agent"], "Lattice/0.4")
         self.assertEqual(json.loads(data), {"model": "demo", "query": "哪条有关联？",
                                            "documents": ["检索记录", "知识图谱"], "top_n": 2})
         self.http.reply = {"results": [{"index": 2, "document": {"text": "replacement"}}]}

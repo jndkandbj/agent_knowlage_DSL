@@ -30,10 +30,13 @@ class DiscoveryTest(unittest.TestCase):
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
-            self.addCleanup(lambda: (server.shutdown(), thread.join()))
-            result = model_discovery.discover({"type": "chat", "provider": "openai", "model": "gpt-mini",
-                                               "url": f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
-                                               "api_key": "secret"})
+            try:
+                result = model_discovery.discover({"type": "chat", "provider": "openai", "model": "gpt-mini",
+                                                   "url": f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                                                   "api_key": "secret"})
+            finally:
+                server.shutdown()
+                thread.join()
         self.assertEqual(result, [{"id": "a-model", "owned_by": "provider"},
                                   {"id": "z-model", "owned_by": "provider"}])
         self.assertEqual(requests[0][0], "/v1/models")
@@ -58,11 +61,14 @@ class DiscoveryTest(unittest.TestCase):
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
-            self.addCleanup(lambda: (server.shutdown(), thread.join()))
-            with self.assertRaisesRegex(RuntimeError, "分页"):
-                model_discovery.discover({"type": "chat", "provider": "openai", "model": "gpt-mini",
-                                          "url": f"http://127.0.0.1:{server.server_port}/v1",
-                                          "api_key": ""})
+            try:
+                with self.assertRaisesRegex(RuntimeError, "分页"):
+                    model_discovery.discover({"type": "chat", "provider": "openai", "model": "gpt-mini",
+                                              "url": f"http://127.0.0.1:{server.server_port}/v1",
+                                              "api_key": ""})
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":
