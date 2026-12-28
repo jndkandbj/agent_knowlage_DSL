@@ -270,6 +270,20 @@ class Job:
                 self.error = str(exc)[:2000] or type(exc).__name__
 
 
+class RelayJob(Job):
+    """Job whose approvals are decided on the paired phone via Relay."""
+
+    def __init__(self, channel, task):
+        super().__init__()
+        self.channel = channel
+        self.task = task
+
+    def approve(self, name, details):
+        if self.stop.is_set():
+            return False
+        return self.channel.request_approval(self.task, name, details)
+
+
 class Desk:
     def __init__(self, home, sample=True, demo_resources=False, data_manager=None):
         from links import Links
@@ -296,6 +310,9 @@ class Desk:
         self.catalog.restore()  # The built-in sample is always indexed offline.
         if data_manager:
             data_manager.bind(self)
+        # Relay 渠道默认关闭，LATTICE_RELAY_ENABLED=1 时才连接（见 RELAY.md）。
+        from relay_channel import maybe_start
+        self.relay = maybe_start(self, RelayJob)
 
     def _close_for_restore(self):
         self.links.stop()
@@ -391,6 +408,8 @@ class Desk:
         self.db.put("flow", {"name": "资料查询与验收核对", "script": SCRIPT, "question": "星桥项目何时内测，有哪些验收要求？"})
 
     def close(self):
+        if getattr(self, "relay", None):
+            self.relay.stop()
         self.links.stop()
         with self.lock:
             for job in self.jobs.values():
