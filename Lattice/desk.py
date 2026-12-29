@@ -384,7 +384,10 @@ class Desk:
         return "local"
 
     def _default_model_id(self):
-        """第一个 has_key 非演示在线聊天模型；无则 local（本地模式标注）。"""
+        """先读用户设定的 chat 默认；否则第一个 has_key 非演示在线模型；无则 local。"""
+        chosen=self.db.get("meta","default_chat",True).get("model_id","")
+        if chosen and any(m["id"]==chosen and m.get("has_key") for m in self.catalog.state()["models"]):
+            return chosen
         for m in self.catalog.state()["models"]:
             if m["id"] != "local" and m.get("type", "chat") == "chat" \
                     and m.get("has_key") and not m.get("demo"):
@@ -1665,20 +1668,44 @@ class Desk:
                         "LATTICE_RELAY_URL", DEFAULT_RELAY),
                     "phone_url": os.environ.get(
                         "LATTICE_RELAY_PHONE_URL", DEFAULT_PHONE_URL),
-                    "pairing": None, "devices": []}
+                    "pairing": None, "pairing_qr": None, "devices": [], "disabled": False,
+                    "encryption": {"enabled": True, "mode": "E2E AES-256-GCM",
+                                   "note": "端到端加密始终开启，中继只转发密文，不可关闭"},
+                    "identity": {"admin_token_configured": bool(os.environ.get("LATTICE_ADMIN_TOKEN")),
+                                 "note": "本机管理员令牌鉴权，无账号体系"}, "audit": []}
         sub = d.get("action", "status")
+        aliases = {"relay_status": "status", "pair_create": "refresh_code",
+                   "devices": "status", "device_revoke": "revoke"}
+        sub = aliases.get(sub, sub)
+        def synced(status):
+            # 设备镜像到 relay_device 记录（不含公钥/密钥），供审计与列表查询
+            live = {x["id"] for x in status.get("devices", [])}
+            for old in self.db.all("relay_device"):
+                if old["id"] not in live:
+                    self.db.remove("relay_device", old["id"])
+            for x in status.get("devices", []):
+                self.db.put("relay_device", dict(x))
+            return status
         if sub == "status":
-            return relay.status()
+            return synced(relay.status())
         if sub == "refresh_code":
             relay.refresh_pairing_code()
-            return relay.status()
+            return synced(relay.status())
         if sub == "revoke":
             device_id = d.get("device_id", "")
             if not isinstance(device_id, str) or not device_id:
                 raise ValueError("设备标识无效")
             if not relay.revoke_device(device_id):
                 raise ValueError("该设备不在已配对列表中")
-            return relay.status()
+            return synced(relay.status())
+        if sub == "disable":
+            return synced(relay.set_disabled(True))
+        if sub == "enable":
+            return synced(relay.set_disabled(False))
+        if sub == "config_test":
+            return relay.config_test(d.get("relay_url", ""))
+        if sub == "config_save":
+            return synced(relay.config_save(d.get("relay_url", "")))
         raise ValueError("未知远程控制操作")
 
     def _call(self, action, d):
@@ -1720,6 +1747,10 @@ class Desk:
             return self.replay_detail(d)
         if action == "test_model":
             return self.catalog.test(d)
+        if action == "model_set_default":
+            return self.catalog.set_default(d)
+        if action == "model_list_remote":
+            return self.catalog.list_remote(d)
         if action == 'test_mcp':
             return self.start(lambda job: self.test_mcp(d, job), kind='test_mcp', request_id=request_id)
         if action == "discover_models":

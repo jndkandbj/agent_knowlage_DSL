@@ -12,3 +12,9 @@
  border-radius:12px;padding:16px;color:#0e614b;user-select:all}
 .rc-h2{font-size:17px;margin:28px 0 14px;font-weight:650}
 .rc-note{margin-top:22px}
+.rc-statusbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.rc-qrwrap{position:relative;width:min(296px,100%);margin:0 auto;cursor:pointer}
+.rc-qrwrap svg{width:100%;height:auto;display:block;border-radius:12px}
+.rc-blur svg{filter:blur(14px)}
+.rc-qrcover{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:650;color:#0e614b}
+@media(max-width:640px){.rc-grid{grid-template-columns:1fr}.rc-row .input{min-width:0}}

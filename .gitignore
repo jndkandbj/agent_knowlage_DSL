@@ -18,3 +18,10 @@ node_modules/
 
 /Lattice/reports/
 /Lattice/eval-model*.json
+
+# Android
+zhishu-android/**/build/
+zhishu-android/.gradle/
+zhishu-android/local.properties
+*.apk
+*.aab

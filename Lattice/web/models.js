@@ -15,10 +15,13 @@ const vendors={
  ollama:{name:'Ollama 本机服务',url:'http://127.0.0.1:11434/v1'},
  jina:{name:'Jina AI',url:'https://api.jina.ai/v1'},
  cohere:{name:'Cohere',url:'https://api.cohere.com/v2',sample:'rerank-v3.5'},
+ siliconflow:{name:'硅基流动',url:'https://api.siliconflow.cn/v1'},
+ groq:{name:'Groq',url:'https://api.groq.com/openai/v1'},
+ zhipu:{name:'智谱',url:'https://open.bigmodel.cn/api/paas/v4'},
  custom:{name:'自定义服务',url:''}
 };
-const presets={chat:['openai','deepseek','qwen','anthropic','gemini','ollama','custom'],
- embedding:['openai','qwen','jina','ollama','custom'],rerank:['jina','cohere','custom'],
+const presets={chat:['openai','deepseek','qwen','siliconflow','groq','zhipu','anthropic','gemini','ollama','custom'],
+ embedding:['siliconflow','openai','qwen','jina','ollama','custom'],rerank:['siliconflow','jina','cohere','custom'],
  vllm:['openai','qwen','ollama','custom'],asr:['openai','custom']};
 const protocols={chat:'OpenAI 兼容 · Chat Completions',embedding:'OpenAI 兼容 · Embeddings',
  rerank:'Jina / Cohere 兼容 · Rerank',vllm:'OpenAI 兼容 · 视觉对话',asr:'OpenAI 兼容 · Audio Transcriptions'};
@@ -47,11 +50,11 @@ function renderModel(m){
  return `<article class="card modelCard ${active?'isActive':''}">
  <div class="agentline"><span class="avatar ${type.color}">${ico(local?'HardDrive':type.icon,22)}</span>
  <div class="grow"><h3 class="elide" title="${esc(m.name)}">${esc(m.name)}</h3><div class="subline elide" title="${esc(m.model)}">${esc(m.model)}</div></div>
- ${tag('',type.name,'kind '+type.color)}</div>
- <div class="modelMeta">${local?'':`<div class="row">${ico('Server',14)}<span class="grow elide">${esc(modelVendor(m))}</span>${ico('KeyRound',13)}${m.has_key?'已保存密钥':'无密钥'}</div>`}
+ ${m.is_default?tag('Check','默认','mint'):''}${tag('',type.name,'kind '+type.color)}</div>
+ <div class="modelMeta">${local?'':`<div class="row">${ico('Server',14)}<span class="grow elide">${esc(modelVendor(m))}</span>${ico('KeyRound',13)}${m.has_key?('密钥已配置'+(m.key_source?.startsWith('env:')?'（环境变量）':'')):'无密钥'}</div><div>近7天：${m.usage_7d?.calls?m.usage_7d.calls+' 次 · '+m.usage_7d.tokens+' tokens':'暂无记录'}</div>`}
  <div class="${local?'':'elide'}" title="${esc(details)}">${esc(details)}</div></div>
  <div class="cardActions">${action}${active?tag('Check','已启用','mint'):''}<span class="spacer"></span>
- ${local?tag('Check','内置','mint'):btn('edit-model','Pencil','修改设置','tiny',m.id)+ib('del-model','Trash2','删除模型',m.id,'danger')}</div></article>`
+ ${local?tag('Check','内置','mint'):btn('test-model-card','Cable','测试','tiny',m.id)+(m.is_default?'':btn('set-default-model','Check','设默认','tiny',m.id))+btn('edit-model','Pencil','编辑','tiny',m.id)+ib('del-model','Trash2','删除模型',m.id,'danger')}</div></article>`
 }
 function showModels(){
  const emb=S.embedding,rerank=lookup(S.models,S.reranker);
@@ -61,8 +64,8 @@ function showModels(){
   return `<button type="button" data-category="${key}" aria-pressed="${key===modelCategory}">${label}<span>${n}</span></button>`
  }).join('');
  const canDiscover=S.models.some(m=>m.id!=='local'&&m.provider==='openai');
- settingsPage('模型','API 密钥由当前 Windows 账户加密保存。',`<div class="row">${canDiscover?btn('discover-models','List','获取模型列表',''):''}${btn('new-model','Plus','添加模型','primary')}</div>`,
- `<div class="modelBar">
+ settingsPage('模型','对话 / 向量 / 重排序三类模型，密钥不回显。',`<div class="row">${canDiscover?btn('discover-models','List','获取模型列表',''):''}${btn('new-model','Plus','添加模型','primary')}</div>`,
+ `<div id="setupBar" class="notice">正在检查模型配置…</div><div class="modelBar">
  <div class="modelTabs" role="group" aria-label="按模型分类筛选">${tabs}</div>
  <label class="modelSearch">${ico('Search',16)}<input id="modelSearch" type="search" aria-label="搜索模型" value="${esc(modelFilter)}" placeholder="搜索模型或服务商"></label>
  </div>
@@ -89,8 +92,11 @@ function showModels(){
   draw()
  };
  $('#modelSearch').oninput=e=>{modelFilter=e.target.value;draw()};
- draw()
+ draw();
+ api('setup_status').then(st=>{const bar=$('#setupBar');if(bar)bar.innerHTML=(st.needs_setup?'⚠ 尚未配置可用模型：':'✓ 模型已就绪：')+esc(st.reason)}).catch(()=>{})
 }
+async function testModelCard(id){const m=lookup(S.models,id);try{toast(await api('test_model',{...m,api_key:''}))}catch(e){toast(e.message)}}
+async function setDefaultModel(id){const m=lookup(S.models,id);await api('model_set_default',{type:m.type,id});await refresh();showModels();toast('已设为默认'+categories[m.type].name+'模型')}
 async function discoverModels(){
  const sources=S.models.filter(m=>m.id!=='local'&&m.provider==='openai');
  if(!sources.length){toast('请先添加并保存一个 OpenAI 兼容服务');return}
@@ -145,10 +151,10 @@ async function modelEditor(id){
  const types=Object.entries(categories).map(([id,kind])=>({id,name:kind.name+'模型'}));
  const draft=el=>{
   const f=new FormData($('form',el));
-  return {...Object.fromEntries(f),id,type:id?m.type:f.get('type'),clear_key:f.has('clear_key'),stream_usage:f.has('stream_usage')}
+  return {...Object.fromEntries(f),id,type:id?m.type:f.get('type'),clear_key:f.has('clear_key'),stream_usage:f.has('stream_usage'),set_default:f.has('set_default')}
  };
  const saved=await dialog({title:id?'编辑模型':'添加模型',width:580,
- html:`<div class="modelForm">
+ html:`<div class="caption wide">三步：①选供应商预设（自动填地址）②填 Key 测试并拉模型列表 ③保存（可选设默认）</div><div class="modelForm">
  <label class="field">模型类别<select class="input" name="type" ${id?'disabled':''}>${opts(types,m.type)}</select></label>
  <label class="field">服务商预设<select class="input" name="vendor"></select></label>
  ${input('显示名称','name',m.name,'例如：项目问答','text',true)}
@@ -156,6 +162,8 @@ async function modelEditor(id){
  <label class="field wide">接口协议<select class="input" name="provider"></select></label>
  <label class="field wide">服务基础地址<input class="input" name="url" value="${esc(m.url)}" autocomplete="off"><small>包含接口版本路径，例如 /v1。本机服务可以使用 HTTP。</small></label>
  <label class="field wide">API 密钥<input type="password" class="input" name="api_key" autocomplete="off" placeholder="${m.has_key?'留空保留原密钥':'本机服务可留空'}"><small>修改服务地址或接口协议时，请重新输入密钥，或勾选清空已保存的密钥。</small></label>
+ <label class="field wide">密钥环境变量名（Linux 服务器用）<input class="input" name="api_key_env" value="${esc(m.api_key_env||'')}" placeholder="LATTICE_MODEL_KEY_XXX" autocomplete="off"><small>只接受 LATTICE_MODEL_KEY 前缀；填了则从服务器环境读 Key，不回显。</small></label>
+ <label class="wide caption"><input type="checkbox" name="set_default"> 保存后设为该类别默认模型</label>
  ${m.has_key?'<label class="wide caption"><input type="checkbox" name="clear_key"> 清空已保存的密钥</label>':''}
  <div id="contextSettings" class="wide">
  <div class="splitrow">${input('上下文容量（token）','context_tokens',m.context_tokens||32768,'填写模型实际支持的容量','number',true)}${input('单次输出上限（token）','output_tokens',m.output_tokens||4096,'须小于上下文容量的一半','number',true)}</div>
@@ -163,7 +171,7 @@ async function modelEditor(id){
  <div id="openaiOptions"><label class="field">输出限制参数<select class="input" name="output_parameter">${opts([{id:'max_tokens',name:'max_tokens（多数兼容服务）'},{id:'max_completion_tokens',name:'max_completion_tokens'}],m.output_parameter||'max_tokens')}</select></label>
  <label class="caption"><input type="checkbox" name="stream_usage" ${m.stream_usage?'checked':''}> 请求流式 token 用量（服务商需支持 include_usage）</label></div></div>
  <div id="typeHint" class="wide notice"></div>
- <div class="row wide">${btn('test-model','Cable','测试连接')}<span class="caption grow" id="probeResult" role="status"></span></div>
+ <div class="row wide">${btn('test-model','Cable','测试连接')}<button type="button" class="btn" id="listRemote">拉模型列表</button><select class="input grow" id="remoteModels" hidden></select><span class="caption grow" id="probeResult" role="status"></span></div>
  </div>`,
  setup:el=>{
   const form=$('form',el),{type,vendor,provider,url,model,api_key}=form.elements;
@@ -207,6 +215,8 @@ async function modelEditor(id){
   };
   provider.onchange=()=>{vendor.value=provider.value;setPreset(provider.value)};
   form.addEventListener('input',reset);
+  $('#listRemote',el).onclick=async()=>{try{const r=await api('model_list_remote',{provider:provider.value,url:url.value,api_key:api_key.value,api_key_env:form.elements.api_key_env.value});const sel=$('#remoteModels',el);sel.innerHTML=r.models.map(x=>`<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('');sel.hidden=!r.models.length;if(r.models.length)model.value=r.models[0].id;result.textContent='已拉取 '+r.models.length+' 个模型，可下拉选择'}catch(e){result.textContent=e.message;result.classList.add('failed')}};
+  $('#remoteModels',el).onchange=e=>{model.value=e.target.value};
   probe.onclick=async()=>{
    if(!url.reportValidity()||!model.reportValidity())return;
    const seq=++serial;
@@ -220,7 +230,7 @@ async function modelEditor(id){
  },save:async(_,el)=>{
   const data=draft(el);
   if(activeModel(m)&&(m.url!==data.url.trim()||m.model!==data.model.trim())&&!await confirmBox('更改正在使用的服务','新的配置会立即用于所有知识库。'+shareNote[m.type]+'确定保存吗？'))throw Error('已取消修改，原配置仍然生效。');
-  return {...await api('save_model',data),type:data.type}
+  const savedModel=await api('save_model',data);if(data.set_default)await api('model_set_default',{type:data.type,id:savedModel.id});return {...savedModel,type:data.type}
  }});
  if(saved){
   modelFilter='';

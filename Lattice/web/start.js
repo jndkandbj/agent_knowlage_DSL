@@ -52,6 +52,8 @@ async function handleAction(b){
   case 'discover-models':return discoverModels();
   case 'edit-model':return modelEditor(id);
   case 'toggle-model':return toggleModel(id);
+  case 'test-model-card':return testModelCard(id);
+  case 'set-default-model':return setDefaultModel(id);
   case 'new-mcp':return mcpEditor();
   case 'edit-mcp':return mcpEditor(id);
   case 'test-mcp':return testMcp(id);

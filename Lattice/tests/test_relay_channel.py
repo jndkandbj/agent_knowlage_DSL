@@ -237,8 +237,10 @@ class RemoteControlPageTest(unittest.TestCase):
 
     def test_status_refresh_and_revoke(self):
         with tempfile.TemporaryDirectory() as home:
+            os.environ.pop("LATTICE_RELAY_AGENT", None)
             channel = self._channel(home)
             st = channel.status()
+            self.assertEqual(st["agent"], "演示助手")  # 默认绑在线模型演示助手
             self.assertTrue(st["enabled"])
             self.assertFalse(st["connected"])
             self.assertIsNone(st["pairing"])  # 未连接不发码
@@ -262,3 +264,54 @@ class RemoteControlPageTest(unittest.TestCase):
             self.assertTrue(channel.revoke_device("phone-9"))
             self.assertFalse(channel.revoke_device("phone-9"))
             self.assertEqual(channel.status()["devices"], [])
+
+
+class FullMobileRpcTest(unittest.TestCase):
+    def test_case_replay_model_kb_flow_rpcs(self):
+        import types
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["LATTICE_RELAY_STATE"] = os.path.join(home, "state.json")
+            self.addCleanup(os.environ.pop, "LATTICE_RELAY_STATE", None)
+            desk = FakeDesk(home)
+            calls = []
+            desk.case_status = lambda: {"seeded": True, "cases": []}
+            desk.case_run = lambda d: {"status": "archived"}
+            desk.replay_list = lambda d: {"items": [], "total": 0}
+            desk.catalog = types.SimpleNamespace(
+                search=lambda ids, q, modes, limit: [
+                    {"title": "手册", "text": "6月18日", "secret": "x"}],
+                set_default=lambda d: calls.append(("default", d)) or True,
+                test=lambda d: "ok")
+            desk.db = types.SimpleNamespace(
+                all=lambda kind: [{"id": "a1", "name": "资料助手"}],
+                get=lambda kind, ident: {"id": ident, "script": "result=1",
+                                         "question": "q"})
+            desk.start = lambda fn, kind="": calls.append(("start", kind)) or {"id": "j1"}
+            desk.run_flow = lambda d, job, channel="": {}
+            desk.jobs = {}; desk.active_threads = set(); desk.running_flows = {}
+            channel = rc.RelayChannel(desk, lambda ch, task: None, log=lambda *a: None)
+            sent = []
+            session = rc.Session(sent.append)
+            session.k_out = session.k_in = bytes(32)
+            session.ready = True
+            channel.sessions.add(session)
+            for msg in ({"type": "kb_search", "kbIds": ["k1"], "query": "内测"},
+                        {"type": "case_status"}, {"type": "case_run"},
+                        {"type": "replay_list"},
+                        {"type": "model_set_default", "modelType": "chat", "modelId": "m1"},
+                        {"type": "run_flow", "flowId": "f1", "question": "跑"}):
+                channel._handle_rpc(session, msg)
+            deadline = time.time() + 5
+            types_seen = set()
+            while time.time() < deadline and len(types_seen) < 6:
+                for frame in sent:
+                    opened = session.open(frame)
+                    if opened:
+                        types_seen.add(opened["type"])
+                        self.assertNotIn("secret", json.dumps(opened))
+                sent.clear()
+                time.sleep(0.05)
+            self.assertTrue({"kb_hits", "case_status_result", "case_result",
+                             "replay_list_result", "model_set_default_result",
+                             "flow_started"} <= types_seen)
+            self.assertIn(("start", "run_flow"), calls)

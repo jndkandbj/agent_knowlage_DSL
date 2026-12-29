@@ -1,6 +1,7 @@
 """Typed model profiles and application-wide retrieval settings."""
 import os
 import re
+import time
 import engine
 import model_services
 import model_discovery
@@ -23,6 +24,17 @@ def credentials(item):
     if env_name:
         return dict(item, api_key=os.environ.get(env_name, ""))
     return dict(item, api_key=secret(item.get("key", ""), True))
+
+
+def friendly_error(exc):
+    text=str(exc); low=text.lower()
+    for code,msg in (("401","密钥无效或已过期（401），请检查 API Key"),("403","无权限访问该模型（403），请确认账号开通情况"),
+                     ("404","模型或地址不存在（404），请检查模型 ID 与服务地址"),("429","请求太频繁或额度不足（429），稍后再试或检查余额")):
+        if code in text: return msg
+    if "timed out" in low or "timeout" in low: return "连接超时，请检查网络或服务地址后重试"
+    if "name or service not known" in low or "getaddrinfo" in low or "nodename" in low: return "域名解析失败（DNS），请检查服务地址"
+    if "ssl" in low or "certificate" in low or "tls" in low: return "TLS/证书校验失败，请检查服务地址是否为正确的 HTTPS"
+    return text
 
 
 class Catalog:
@@ -71,7 +83,10 @@ class Catalog:
         models = [LOCAL]
         for item in self.db.all("model"):
             item.setdefault("type", "chat")
-            item["has_key"] = bool(item.pop("key", "")) or bool(item.get("api_key_env") and os.environ.get(item["api_key_env"]))
+            saved_key=bool(item.pop("key", ""))
+            env_name=item.get("api_key_env","")
+            item["has_key"] = saved_key or bool(env_name and os.environ.get(env_name))
+            item["key_source"] = ("env:"+env_name) if env_name else ("saved" if saved_key else "none")
             models.append(item)
         saved = self.db.get("meta", "embedding", True)
         ident = saved.get("model_id", "")
@@ -80,7 +95,14 @@ class Catalog:
         info = dict(id=ident, url=selected.get("url", ""), model=selected.get("model", emb.model),
                     has_key=selected.get("has_key", False), env=not saved and bool(emb.identity),
                     error=self.error)
-        return dict(models=models, embeddings=bool(emb.identity), embedding=info, reranker=self.active("rerank"))
+        defaults=dict(chat=self.db.get("meta","default_chat",True).get("model_id",""),
+                      embedding=ident, rerank=self.active("rerank"))
+        usage=self.usage_7d()
+        for m in models:
+            m["is_default"]=defaults.get(m.get("type","chat"))==m["id"]
+            m["usage_7d"]=usage.get(m["id"],{"calls":0,"tokens":0})
+        return dict(models=models, embeddings=bool(emb.identity), embedding=info,
+                    reranker=self.active("rerank"), defaults=defaults)
 
     def _draft(self, d):
         old = self.db.get("model", d["id"]) if d.get("id") else {}
@@ -97,6 +119,8 @@ class Catalog:
             env_name = ""
         if env_name and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name):
             raise ValueError("api_key_env 须为合法环境变量名")
+        if env_name and env_name!="LATTICE_SILICONFLOW_KEY" and not env_name.startswith("LATTICE_MODEL_KEY"):
+            raise ValueError("api_key_env 只接受 LATTICE_MODEL_KEY 前缀（兼容 LATTICE_SILICONFLOW_KEY）")
         if key and os.name != "nt":
             raise ValueError("Linux 不明文保存 API Key，请填写 api_key_env 环境变量名并通过环境注入密钥")
         if env_name:
@@ -137,6 +161,12 @@ class Catalog:
         return item
 
     def test(self, d):
+        try:
+            return self._test(d)
+        except Exception as exc:
+            raise RuntimeError(friendly_error(exc)) from None
+
+    def _test(self, d):
         cfg = self._draft(d)
         if cfg["type"] == "chat":
             engine.run(cfg, [{"role": "user", "content": "请只回复 OK"}])
@@ -272,6 +302,44 @@ class Catalog:
                         pass
         return dict(needs_setup=not configured, reason=reason, models=models,
                     credential_storage="windows_dpapi" if os.name == "nt" else "environment_variable")
+
+    def set_default(self, d):
+        kind=field(d,"type"); ident=field(d,"id",optional=True)
+        if kind not in ("chat","embedding","rerank"):
+            raise ValueError("请选择对话、向量或重排序模型")
+        if ident: self.get(ident, kind)
+        if kind=="chat":
+            self.db.put("meta", dict(id="default_chat", model_id=ident))
+            return True
+        return self.set_active(dict(type=kind, id=ident))
+
+    def list_remote(self, d):
+        provider=field(d,"provider",optional=True) or "openai"
+        if provider!="openai":
+            raise ValueError("拉取模型列表支持 OpenAI 兼容协议，其他协议请手动填模型 ID")
+        env_name=field(d,"api_key_env",128,True)
+        if env_name and env_name!="LATTICE_SILICONFLOW_KEY" and not env_name.startswith("LATTICE_MODEL_KEY"):
+            raise ValueError("api_key_env 只接受 LATTICE_MODEL_KEY 前缀")
+        key=field(d,"api_key",4096,True) or (os.environ.get(env_name,"") if env_name else "")
+        cfg=dict(provider=provider, url=field(d,"url",1000,True), api_key=key, model="x", type="chat")
+        try:
+            return {"models": model_discovery.discover(cfg)}
+        except Exception as exc:
+            raise RuntimeError(friendly_error(exc)) from None
+
+    def record_usage(self, model_id, tokens=0):
+        rec=self.db.get("meta","model_usage",True)
+        rows=[r for r in rec.get("rows",[]) if r.get("ts",0)>time.time()-7*86400][-500:]
+        rows.append(dict(model_id=model_id, tokens=int(tokens or 0), ts=time.time()))
+        self.db.put("meta", dict(id="model_usage", rows=rows))
+
+    def usage_7d(self):
+        out={}
+        for r in self.db.get("meta","model_usage",True).get("rows",[]):
+            if r.get("ts",0)<=time.time()-7*86400: continue
+            u=out.setdefault(r.get("model_id",""),{"calls":0,"tokens":0})
+            u["calls"]+=1; u["tokens"]+=int(r.get("tokens") or 0)
+        return out
 
     def search(self, kb_ids, query, modes=None, limit=8):
         if type(limit) is not int or not 1 <= limit <= 100:

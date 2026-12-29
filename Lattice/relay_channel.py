@@ -16,7 +16,7 @@ GCM 解密复用加密计数器模式）。纯 Python 密码学不是常数时�
   LATTICE_RELAY_URL                Relay 地址（默认官方演示值见下）
   RELAY_TOKEN_SECRET               Relay 注册密钥（HS256 JWT 签名）
   RELAY_REGISTRATION_KEY           无 TOKEN_SECRET 时的注册 key
-  LATTICE_RELAY_AGENT              绑定 Agent 的名称或 id（默认“资料助手”，
+  LATTICE_RELAY_AGENT              绑定 Agent 的名称或 id（默认“演示助手”，
                                    找不到则用第一个 Agent）
   LATTICE_RELAY_STATE              状态文件路径（默认数据目录 relay-state.json）
 密钥只从环境读取，不写入代码、状态文件或日志。
@@ -38,6 +38,8 @@ from urllib.parse import urlsplit
 DEFAULT_RELAY = "https://alma-relay.vanhyningjodoin.workers.dev"
 DEFAULT_PHONE_URL = "https://jarvis-phone-01v.pages.dev/"
 APPROVAL_TIMEOUT = 120  # 秒，与 App 约定一致，超时默认拒绝
+PAIR_TTL_MS = 2 * 60 * 1000  # 配对码一次性，2 分钟过期
+PAIR_MAX_ATTEMPTS = 5  # 配对失败限次，超限作废
 
 
 def _b64u(raw):
@@ -479,11 +481,14 @@ class RelayChannel:
         self.phone_url = os.environ.get(
             "LATTICE_RELAY_PHONE_URL", DEFAULT_PHONE_URL)
         self.connected = False
-        self.agent_ref = os.environ.get("LATTICE_RELAY_AGENT", "资料助手")
+        self.agent_ref = os.environ.get("LATTICE_RELAY_AGENT", "演示助手")
         state_path = os.environ.get("LATTICE_RELAY_STATE")
         self.state_file = Path(state_path) if state_path else \
             Path(desk.home) / "relay-state.json"
         self.state = self._load_state()
+        if self.state.get("relayUrl"):
+            self.relay = str(self.state["relayUrl"]).rstrip("/")
+        self.disabled = bool(self.state.get("disabled"))
         self.routing_token = _b64u(hmac.new(
             self.state["connectCode"].encode(), b"jarvis-routing/v1",
             hashlib.sha256).digest())
@@ -533,13 +538,75 @@ class RelayChannel:
     def agent_priv(self):
         return int(self.state["agentPriv"], 16)
 
+    def _audit(self, event, detail=""):
+        log = self.state.setdefault("audit", [])
+        log.append({"at": int(time.time() * 1000), "event": event,
+                    "detail": str(detail)[:120]})
+        del log[:-100]
+        self._save_state()
+
+    def set_disabled(self, disabled):
+        with self.lock:
+            self.disabled = bool(disabled)
+            self.state["disabled"] = self.disabled
+            self._audit("relay_disabled" if disabled else "relay_enabled")
+            if disabled:
+                self.enroll = None
+                self.connected = False
+                for session in list(self.sessions):
+                    session.ready = False
+                self.sessions.clear()
+                if self.ws:
+                    self.ws.close()
+            elif not self.thread or not self.thread.is_alive():
+                self.stopped.clear()
+                self.start()
+            else:
+                self.stopped.clear()
+        return self.status()
+
+    @staticmethod
+    def validate_relay_url(url):
+        if not isinstance(url, str) or len(url) > 500:
+            raise ValueError("中继地址无效")
+        parts = urlsplit(url.strip())
+        if parts.scheme not in ("https", "wss") or not parts.netloc:
+            raise ValueError("自建中继只允许 https:// 或 wss:// 地址")
+        return "https://" + parts.netloc + parts.path.rstrip("/")
+
+    def config_test(self, url):
+        relay = self.validate_relay_url(url)
+        ws_url = relay.replace("https", "wss", 1) + "/agent?th=" + self.token_hash
+        probe = WebSocket(ws_url, timeout=8)
+        probe.close()
+        self._audit("relay_config_test", relay)
+        return {"ok": True, "relay_url": relay}
+
+    def config_save(self, url):
+        relay = self.validate_relay_url(url)
+        self.config_test(relay)
+        with self.lock:
+            changed = relay != self.relay
+            self.relay = relay
+            self.state["relayUrl"] = relay
+            if changed:  # 切换中继后旧设备必须重新配对
+                self.state["devices"] = {}
+                self.enroll = None
+                for session in list(self.sessions):
+                    session.ready = False
+                self.sessions.clear()
+            self._audit("relay_config_saved", relay)
+            if self.ws:
+                self.ws.close()  # 连接循环按新地址重连
+        return self.status()
+
     def new_pairing_code(self):
         # 重连时复用未过期、未使用的配对码，避免已发出的码被新码作废
         if not self.enroll or self.enroll.get("used") \
                 or time.time() * 1000 > self.enroll.get("exp", 0):
             self.enroll = {"secret": _b64u(secrets.token_bytes(24)),
-                           "exp": int(time.time() * 1000) + 10 * 60 * 1000,
-                           "used": False}
+                           "exp": int(time.time() * 1000) + PAIR_TTL_MS,
+                           "used": False, "attempts": 0}
         payload = {"v": 1, "relay": self.relay, "rt": self.routing_token,
                    "enroll": self.enroll["secret"], "exp": self.enroll["exp"],
                    "agentPub": spki_b64(_mul(self.agent_priv))}
@@ -550,6 +617,7 @@ class RelayChannel:
         with self.lock:
             self.enroll = None
             code = self.new_pairing_code()
+            self._audit("pair_created")
             return {"code": code, "expires_at": self.enroll["exp"]}
 
     def revoke_device(self, device_id):
@@ -563,6 +631,7 @@ class RelayChannel:
                     session.ready = False
                     self.sessions.discard(session)
         if existed is not None:
+            self._audit("device_revoked", device_id)
             self.log(f"[Relay] 已撤销设备：{device_id}")
         return existed is not None
 
@@ -570,20 +639,35 @@ class RelayChannel:
         """电脑端远程控制页状态（不含任何密钥）。"""
         online = {s.device_id for s in self.sessions if s.ready}
         pairing = None
-        if self.connected:
+        if self.connected and not self.disabled:
             code = self.new_pairing_code()
             pairing = {"code": code, "expires_at": self.enroll["exp"]}
         devices = [{"id": device_id,
                     "name": info.get("name") or "手机",
                     "paired_at": info.get("pairedAt", 0),
+                    "last_seen_at": info.get("lastSeenAt", info.get("pairedAt", 0)),
                     "online": device_id in online}
                    for device_id, info in
                    sorted(self.state.get("devices", {}).items(),
                           key=lambda item: item[1].get("pairedAt", 0))]
-        return {"enabled": True, "connected": self.connected,
+        from channel_qr import qr_svg
+        qr = None
+        if pairing:
+            try:
+                qr = qr_svg(self.phone_url.rstrip("/") + "/#pair=" + pairing["code"])
+            except ValueError:
+                qr = None
+        return {"enabled": True, "disabled": self.disabled,
+                "connected": self.connected and not self.disabled,
                 "relay_url": self.relay, "phone_url": self.phone_url,
-                "agent": self.agent_ref, "pairing": pairing,
-                "devices": devices}
+                "agent": self.agent_ref, "pairing": pairing, "pairing_qr": qr,
+                "devices": devices,
+                "encryption": {"enabled": True, "mode": "E2E AES-256-GCM",
+                               "note": "端到端加密始终开启，中继只转发密文，不可关闭"},
+                "identity": {"admin_token_configured": bool(
+                    os.environ.get("LATTICE_ADMIN_TOKEN")),
+                    "note": "本机管理员令牌鉴权，无账号体系"},
+                "audit": list(reversed(self.state.get("audit", [])[-20:]))}
 
     def _registration_key(self):
         secret = os.environ.get("RELAY_TOKEN_SECRET")
@@ -614,6 +698,11 @@ class RelayChannel:
     def _run(self):
         backoff = 1
         while not self.stopped.is_set():
+            if self.disabled:
+                self.connected = False
+                if self.stopped.wait(1):
+                    return
+                continue
             try:
                 self._connect_once()
                 backoff = 1
@@ -655,7 +744,7 @@ class RelayChannel:
                 self.connected = True
                 self.registered.set()
                 self.log("[Relay] 已注册，等待手机连接…")
-                self.log("========== 手机配对码（10 分钟内有效）==========")
+                self.log("========== 手机配对码（2 分钟内有效）==========")
                 self.log(self.new_pairing_code())
                 self.log("================================================")
             elif kind == "error":
@@ -708,12 +797,20 @@ class RelayChannel:
             self.log(f"[Relay] 会话处理失败：{type(exc).__name__}")
 
     def _handle_hello(self, session, frame):
+        if self.disabled:
+            session.send_raw({"t": "error", "message": "远程连接已停用"})
+            return False
         device_id = str(frame.get("deviceId", ""))
         known = self.state["devices"].get(device_id)
         if not known:
             enroll = self.enroll or {}
             if frame.get("enroll") != enroll.get("secret") or enroll.get("used") \
                     or time.time() * 1000 > enroll.get("exp", 0):
+                if self.enroll:
+                    self.enroll["attempts"] = self.enroll.get("attempts", 0) + 1
+                    if self.enroll["attempts"] >= PAIR_MAX_ATTEMPTS:
+                        self.enroll = None
+                self._audit("pair_failed", device_id)
                 session.send_raw({"t": "error",
                                   "message": "配对码无效或已过期，请在电脑端重新生成"})
                 return False
@@ -729,7 +826,9 @@ class RelayChannel:
             self.state["devices"][device_id] = {
                 "pub": frame["devicePub"],
                 "name": frame.get("deviceName") or "手机",
-                "pairedAt": int(time.time() * 1000)}
+                "pairedAt": int(time.time() * 1000),
+                "lastSeenAt": int(time.time() * 1000)}
+            self._audit("pair_success", device_id)
             self._save_state()
             self.log(f"[Relay] 新设备已登记：{device_id}")
         eph_priv = secrets.randbelow(_N - 1) + 1
@@ -742,6 +841,9 @@ class RelayChannel:
         eph_pub = _b64u(_point_bytes(_mul(eph_priv)))
         ack = "|".join(["jarvis-hello-ack/v1", device_id,
                         eph_pub, my_nonce]).encode()
+        if device_id in self.state["devices"]:
+            self.state["devices"][device_id]["lastSeenAt"] = int(time.time() * 1000)
+            self._save_state()
         session.device_id = device_id
         session.ready = True
         self.sessions.add(session)
@@ -835,7 +937,7 @@ class RelayChannel:
         agents = []
         for a in safe(lambda: db.all("agent"), []) if db else []:
             agents.append({k: a.get(k) for k in
-                           ("id", "name", "model_id", "kb_ids", "modes",
+                           ("id", "name", "description", "model_id", "kb_ids", "modes",
                             "tools", "color", "updated")})
         selected = self._resolve_agent()
         threads = []
@@ -856,7 +958,8 @@ class RelayChannel:
             models = {
                 "models": [{k: m.get(k) for k in
                             ("id", "name", "provider", "model", "type",
-                             "has_key", "context_tokens", "output_tokens")}
+                             "has_key", "key_source", "is_default",
+                             "usage_7d", "context_tokens", "output_tokens")}
                            for m in raw.get("models", [])],
                 "embeddings": bool(raw.get("embeddings")),
                 "embeddingModel": (raw.get("embedding") or {}).get("model", ""),
@@ -910,6 +1013,15 @@ class RelayChannel:
             "approvals": approvals + desktop_approvals,
             "mcp": mcp,
             "skills": skills,
+            "remote": {"connected": self.connected and not self.disabled,
+                       "disabled": self.disabled, "relay_url": self.relay,
+                       "phone_url": self.phone_url,
+                       "encryption": "E2E AES-256-GCM（始终开启）",
+                       "devices": [{"id": did, "name": info.get("name") or "手机",
+                                    "paired_at": info.get("pairedAt", 0),
+                                    "last_seen_at": info.get("lastSeenAt", 0),
+                                    "online": did in {x.device_id for x in self.sessions if x.ready}}
+                                   for did, info in self.state.get("devices", {}).items()]},
             "activeThreads": list(getattr(desk, "active_threads", [])),
             "runningFlows": dict(getattr(desk, "running_flows", {})),
         }
@@ -1034,6 +1146,86 @@ class RelayChannel:
             except Exception:
                 pass
             session.seal({"type": "kb_docs", "kbId": kb_id, "docs": docs})
+        elif kind == "kb_search":
+            kb_ids = [str(x) for x in (message.get("kbIds") or [])][:20]
+            query = str(message.get("query", ""))[:500]
+            hits = []
+            try:
+                hits = self.desk.catalog.search(kb_ids, query, None, 8)
+                hits = [{k: (self._clip(v, 800) if isinstance(v, str) else v)
+                         for k, v in h.items() if k in
+                         ("title", "text", "snippet", "score", "kb_id", "doc_id")}
+                        for h in hits if isinstance(h, dict)]
+            except Exception as exc:
+                hits = [{"title": "检索失败", "text": str(exc)[:200]}]
+            session.seal({"type": "kb_hits", "query": query, "hits": hits})
+        elif kind == "run_flow":
+            flow_id = str(message.get("flowId", ""))
+            question = str(message.get("question", ""))[:8000]
+            def _run():
+                try:
+                    flow = self.desk.db.get("flow", flow_id)
+                    started = self.desk.start(
+                        lambda job: self.desk.run_flow(
+                            {"id": flow_id, "question": question or flow.get("question", ""),
+                             "script": flow["script"], "confirmed": True},
+                            job, channel="relay"),
+                        kind="run_flow")
+                    self.broadcast({"type": "flow_started", "flowId": flow_id,
+                                    "jobId": started.get("id", "")})
+                except Exception as exc:
+                    self.broadcast({"type": "flow_started", "flowId": flow_id,
+                                    "error": str(exc)[:300]})
+                self._push_state()
+            threading.Thread(target=_run, daemon=True).start()
+        elif kind in ("case_status", "replay_list", "replay_detail",
+                      "model_set_default", "test_model"):
+            # 全功能手机端：演示案例/回放/模型操作，白名单转发 Desk 公开方法
+            fn = {"case_status": lambda: self.desk.case_status(),
+                  "replay_list": lambda: self.desk.replay_list(
+                      {"kind": str(message.get("kind", "")), "page": 1, "page_size": 50}),
+                  "replay_detail": lambda: self.desk.replay_detail(
+                      {"kind": str(message.get("kind", "")),
+                       "id": str(message.get("id", "")), "page": 1, "page_size": 100}),
+                  "model_set_default": lambda: self.desk.catalog.set_default(
+                      {"type": str(message.get("modelType", "chat")),
+                       "id": str(message.get("modelId", ""))}),
+                  "test_model": lambda: self.desk.catalog.test(
+                      {"id": str(message.get("modelId", ""))})}[kind]
+            def _call():
+                try:
+                    result = fn()
+                    self.broadcast({"type": kind + "_result", "result": result})
+                except Exception as exc:
+                    self.broadcast({"type": kind + "_result",
+                                    "error": str(exc)[:300]})
+                self._push_state()
+            threading.Thread(target=_call, daemon=True).start()
+        elif kind == "case_run":
+            def _case():
+                try:
+                    self.broadcast({"type": "case_running"})
+                    result = self.desk.case_run(
+                        {"mode": "model", "confirm": True}
+                        if message.get("mode") == "model" else {})
+                    self.broadcast({"type": "case_result", "result": result})
+                except Exception as exc:
+                    self.broadcast({"type": "case_result",
+                                    "error": str(exc)[:300]})
+                self._push_state()
+            threading.Thread(target=_case, daemon=True).start()
+        elif kind == "case_approve":
+            def _approve():
+                try:
+                    result = self.desk.case_approve(
+                        {"id": str(message.get("id", "")),
+                         "approved": message.get("approved") is True})
+                    self.broadcast({"type": "case_approve_result", "result": result})
+                except Exception as exc:
+                    self.broadcast({"type": "case_approve_result",
+                                    "error": str(exc)[:300]})
+                self._push_state()
+            threading.Thread(target=_approve, daemon=True).start()
 
     def request_approval(self, task, tool_name, details):
         """Job.approve 桥：推到手机等决策，超时/无手机在线默认拒绝。"""
