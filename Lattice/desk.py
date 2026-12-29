@@ -631,8 +631,94 @@ class Desk:
             return "offline"
         return "model" if credentials(model).get("api_key") else "offline"
 
+    # ---- 通用业务规则：每个专用智能体可配置自己的规则/阈值 ----
+    @staticmethod
+    def _validate_agent_rules(raw):
+        if raw is None:
+            return {}
+        if not isinstance(raw, dict) or len(raw) > 50:
+            raise ValueError("业务规则须为不超过 50 项的键值配置")
+        rules = {}
+        for key, value in raw.items():
+            key = str(key).strip()
+            if not key or len(key) > 64:
+                raise ValueError("业务规则键名须为 1-64 字")
+            if isinstance(value, bool) or isinstance(value, (int, float)):
+                rules[key] = value
+            elif isinstance(value, str) and len(value) <= 500:
+                rules[key] = value
+            elif isinstance(value, list) and len(value) <= 50 and all(
+                    isinstance(v, (bool, int, float)) or (isinstance(v, str) and len(v) <= 200)
+                    for v in value):
+                rules[key] = value
+            else:
+                raise ValueError(f"业务规则「{key}」只支持数字、开关、短文本或简单列表")
+        return rules
+
+    def _audit_agent_rules(self, agent_id, old, new, actor="管理员"):
+        record = self.db.get("meta", "agent_rules_audit", True) or {}
+        audit = list(record.get("audit") or [])
+        audit.append(dict(at=int(time.time() * 1000), agent_id=agent_id,
+                          actor=str(actor)[:60], old=old, new=new))
+        self.db.put("meta", dict(id="agent_rules_audit", audit=audit[-100:]))
+
+    def agent_rules(self, d=None):
+        """通用规则通道：查看/修改任意专用智能体的业务规则，改动记审计。"""
+        d = d or {}
+        agent_id = d.get("agent_id", "")
+        if system_agents.is_system_id(agent_id):
+            raise ValueError("系统默认智能体不挂业务规则，请给专用智能体配置")
+        agent = self.db.get("agent", agent_id)
+        if d.get("rules") is not None or d.get("reset"):
+            old = self._validate_agent_rules(agent.get("rules"))
+            new = {} if d.get("reset") else self._validate_agent_rules(d.get("rules"))
+            if new != old:
+                agent["rules"] = new
+                agent["revision"] = uid()
+                self.db.put("agent", agent)
+                self._audit_agent_rules(agent_id, old, new, d.get("actor", "管理员"))
+        record = self.db.get("meta", "agent_rules_audit", True) or {}
+        audit = [a for a in (record.get("audit") or []) if a.get("agent_id") == agent_id]
+        return dict(agent_id=agent_id, agent_name=agent.get("name", ""),
+                    rules=self._validate_agent_rules(agent.get("rules")),
+                    audit=list(reversed(audit[-10:])))
+
+    def _case_rules(self):
+        """采购判定读采购编排 Agent 的通用规则配置，缺失回退默认。"""
+        agent = self.db.get("agent", "demo-procurement-orchestrator", True)
+        raw = (agent or {}).get("rules")
+        if not raw:  # 兼容旧版 meta 存储
+            raw = (self.db.get("meta", "procurement_rules", True) or {}).get("rules")
+        try:
+            return procurement_case.normalize_rules(raw)
+        except ValueError:
+            return procurement_case.normalize_rules()
+
+    def case_rules(self, d=None):
+        """采购实例的规则视图：走通用 agent_rules 通道，不另设特制存储。"""
+        d = d or {}
+        if not self.db.get("agent", "demo-procurement-orchestrator", True):
+            if d.get("rules") is not None or d.get("reset"):
+                self.case_seed()
+            else:
+                rules = self._case_rules()
+                return dict(rules=rules, rules_text=procurement_case.rules_text(rules),
+                            defaults=procurement_case.normalize_rules(), audit=[])
+        payload = dict(agent_id="demo-procurement-orchestrator",
+                       actor=d.get("actor", "管理员"))
+        if d.get("reset"):
+            payload["rules"] = procurement_case.normalize_rules()
+        elif d.get("rules") is not None:
+            payload["rules"] = procurement_case.normalize_rules(d.get("rules"))
+        info = self.agent_rules(payload)
+        rules = procurement_case.normalize_rules(info["rules"])
+        return dict(rules=rules, rules_text=procurement_case.rules_text(rules),
+                    defaults=procurement_case.normalize_rules(),
+                    audit=info["audit"])
+
     def case_status(self):
         manifest = self._case_manifest()
+        rules_info = self.case_rules()
         cases = [c for c in self.db.all("procurement_case")]
         return dict(seeded=bool(manifest.get("items")), items=manifest.get("items", {}),
                     seeded_at=manifest.get("seeded_at"), company=procurement_case.COMPANY,
@@ -645,6 +731,9 @@ class Desk:
                            for c in sorted(cases, key=lambda x: x.get("created", 0), reverse=True)[:20]],
                     pending=[c["id"] for c in cases if c["status"] == "waiting_approval"],
                     default_mode=self._case_default_mode(),
+                    rules=rules_info["rules"], rules_text=rules_info["rules_text"],
+                    rules_defaults=rules_info["defaults"],
+                    rules_audit=rules_info["audit"],
                     eval_report=self.db.get("meta", "procurement_eval_report", True).get("report"),
                     note="独立 procurement_case_manifest，不影响演示数据；重置只删案例数据。")
 
@@ -666,7 +755,7 @@ class Desk:
             try:
                 base = self.kb.create_base("案例 · 华桥制造采购")
                 created["kb"].append(base["id"])
-                for title, text in procurement_case.kb_documents():
+                for title, text in procurement_case.kb_documents(self._case_rules()):
                     self.kb.add_document(base["id"], title, text)
                 children = [
                     ("demo-procurement-extract", "报价抽取 Agent",
@@ -688,6 +777,7 @@ class Desk:
                     tools=[], mcp=[], mcp_ids=[], skill_ids=[],
                     child_agent_ids=[c[0] for c in children], flow_ids=[],
                     parallel_subagents=True,
+                    rules=procurement_case.normalize_rules(),
                     prompt="主 Agent 全程负责：并行派发报价抽取与知识核价，串行比价复核后汇总；"
                            "命中审批规则生成待审批不存档，人工批准才存档。",
                     color="green", revision=uid()))
@@ -744,15 +834,16 @@ class Desk:
                 self.db.remove("meta", "procurement_eval_report")
             return dict(self.case_status(), reset=True)
 
-    def _case_input_hash(self, case_input):
-        return hashlib.sha256(dump(case_input).encode()).hexdigest()
+    def _case_input_hash(self, case_input, rules=None):
+        # 规则变更后同一输入应重新判定，故哈希含规则快照。
+        return hashlib.sha256(dump([case_input, rules]).encode()).hexdigest()
 
     def _archive_case(self, case_input, result, run_id):
         """case_run 与采购工作流共用存档：case_id 由输入哈希确定，重复不重存。"""
-        input_hash = self._case_input_hash(case_input)
+        input_hash = self._case_input_hash(case_input, result.get("rules"))
         key = case_input.get("idempotency_key")
         for existing in self.db.all("procurement_case"):
-            if existing.get("input_hash") == input_hash or (key and existing.get("idempotency_key") == key):
+            if existing.get("input_hash") == input_hash or (key and existing.get("idempotency_key") == key and existing.get("rules") == result.get("rules")):
                 return dict(existing, duplicate=True)
         status = "waiting_approval" if result["needs_approval"] else "archived"
         record = dict(id="demo-procurement-case-" + input_hash[:16], demo=True, status=status,
@@ -774,9 +865,10 @@ class Desk:
         if mode not in ("offline", "model"):
             raise ValueError("mode 须为 offline 或 model")
         key = case_input.get("idempotency_key")
-        input_hash = self._case_input_hash(case_input)
+        rules = self._case_rules()
+        input_hash = self._case_input_hash(case_input, rules)
         for existing in self.db.all("procurement_case"):
-            if existing.get("input_hash") == input_hash or (key and existing.get("idempotency_key") == key):
+            if existing.get("input_hash") == input_hash or (key and existing.get("idempotency_key") == key and existing.get("rules") == rules):
                 return dict(existing, duplicate=True)
         now = int(time.time() * 1000)
         run_id = "demo-procurement-run-" + uid()
@@ -799,12 +891,12 @@ class Desk:
                 + dump(case_input), job, local=True)
             result = procurement_case.run_case_offline(
                 case_input, emit=emit, record=self._record_delegation,
-                parent_run_id=run_id, budget=budget)
+                parent_run_id=run_id, budget=budget, rules=self._case_rules())
             result.update(mode="model", model_summary=answer[:2000])
         else:
             result = procurement_case.run_case_offline(
                 case_input, emit=emit, record=self._record_delegation,
-                parent_run_id=run_id, budget=budget,
+                parent_run_id=run_id, budget=budget, rules=self._case_rules(),
                 fail_children=tuple(case_input.get("fail_children", [])))
         record = self._archive_case(case_input, result, run_id)
         self.db.put("chat_run", dict(
@@ -855,11 +947,14 @@ class Desk:
                 result = self.case_run(dict(mode="model", confirm=True, input=dict(
                     case_input, idempotency_key="eval-" + uid())))
                 return result
+            # 评测集按出厂默认规则判定，保证可复现；实际案例运行读企业配置。
             return procurement_case.run_case_offline(
                 case_input, fail_children=fail, record=self._record_delegation,
-                parent_run_id="demo-procurement-eval")
+                parent_run_id="demo-procurement-eval",
+                rules=procurement_case.DEFAULT_RULES)
         report = procurement_case.evaluate(cases, runner)
-        report.update(mode=mode, ran_at=int(time.time() * 1000))
+        report.update(mode=mode, ran_at=int(time.time() * 1000),
+                      rules_note="离线评测按出厂默认规则判定以保证可复现；实际运行读演示中心配置")
         self.db.put("meta", dict(id="procurement_eval_report", report=report))
         if job:
             job.emit("eval_report", {k: report[k] for k in
@@ -1106,14 +1201,19 @@ class Desk:
             raise ValueError("请选择或添加 MCP 服务")
         if model_id == "local" and (tools or names or skill_ids or child_agent_ids or flow_ids):
             raise ValueError("本地摘录只支持知识库检索，请先选择对话模型再绑定工具或其他资源")
-        item.update(kb_ids=ids, modes=modes, follow_modes=follow, tools=tools, mcp=mcp, mcp_ids=mcp_ids,
+        rules = self._validate_agent_rules(d["rules"]) if "rules" in d else self._validate_agent_rules(previous.get("rules"))
+        item.update(rules=rules, kb_ids=ids, modes=modes, follow_modes=follow, tools=tools, mcp=mcp, mcp_ids=mcp_ids,
                     child_agent_ids=child_agent_ids, flow_ids=flow_ids,
                     prompt=field(d, "prompt", 12000, True),
                     model_id=model_id, color=d.get("color") if d.get("color") in
                     ("green", "amber", "blue", "violet") else "green", revision=uid())
         if skill_binding_provided:
             item["skill_ids"] = skill_ids
-        return self.db.put("agent", item)
+        saved = self.db.put("agent", item)
+        old_rules = self._validate_agent_rules(previous.get("rules"))
+        if previous and rules != old_rules:
+            self._audit_agent_rules(item["id"], old_rules, rules, d.get("actor", "管理员"))
+        return saved
 
     def remove(self, kind, ident):
         if kind == "agent" and system_agents.is_system_id(ident):
@@ -1594,7 +1694,7 @@ class Desk:
                             case_input = parsed
                     except ValueError:
                         pass
-                deterministic = procurement_case.run_case_offline(case_input)
+                deterministic = procurement_case.run_case_offline(case_input, rules=self._case_rules())
                 mode = record.get("mode") or "offline"
                 deterministic.update(mode=mode, model_summary=str(record["result"])[:2000])
                 archived = self._archive_case(case_input, deterministic, ident)
@@ -1730,6 +1830,10 @@ class Desk:
             return self.case_run(d)
         if action == "case_approve":
             return self.case_approve(d)
+        if action == "case_rules":
+            return self.case_rules(d)
+        if action == "agent_rules":
+            return self.agent_rules(d)
         if action == "eval_run":
             if d.get("mode") == "model" and d.get("confirm") is not True:
                 return self.eval_run(d)

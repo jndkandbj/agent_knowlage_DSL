@@ -130,6 +130,7 @@ async function createAgent(kb='',agent=null,bindMcp=''){
  html:`<div class="splitrow"><div class="grow">${input('名称','name',a.name,'例如：研发问答助手','text',true)}</div><label class="field">标识颜色<select class="input" name="color">${opts(['松绿','琥珀','湖蓝','浅紫'].map((name,i)=>({name,id:['green','amber','blue','violet'][i]})),a.color)}</select></label></div>
  <label class="field">回答模型<select class="input" name="model_id">${opts(chatModels,a.model_id)}</select><div class="row"><small id="modelHint" class="grow"></small><button type="button" class="btn tiny" data-agent-add-model ${generativeModels.length?'hidden':''}>添加模型</button></div></label>
  <label class="field">角色指令<textarea class="input" rows="3" name="prompt" placeholder="回答范围、输出格式和语气">${esc(a.prompt)}</textarea></label>
+ <label class="field">业务规则（JSON，可选）<textarea class="input" rows="4" name="rules_json" placeholder='{"approval_total_limit":50000,"require_delivery":true}'>${esc(a.rules&&Object.keys(a.rules).length?JSON.stringify(a.rules,null,2):'')}</textarea><small>这个专用智能体自己的业务阈值/开关，判定读配置不写死代码；改动记审计。留空表示无规则。</small></label>
  <div class="field">绑定知识库${S.bases.length?checks(Object.fromEntries(S.bases.map(k=>[k.id,k.name])),'kb_ids',a.kb_ids):'<small>请先在知识库中创建资料库。</small>'}<small>每次提问自动检索勾选的资料库。修改配置后需新开对话。</small></div>
  <div id="agentRetrieval" class="field"><div class="row">检索方式<span class="spacer"></span><label class="caption"><input type="checkbox" name="follow_modes" ${(a.follow_modes??a.modes.length===3)?'checked':''}> 跟随知识库设置</label></div>
  <div id="agentModes"></div><small id="modeHint"></small></div>
@@ -190,6 +191,9 @@ async function createAgent(kb='',agent=null,bindMcp=''){
   data.follow_modes=f.has('follow_modes');
   data.mcp_ids=f.getAll('mcp_ids');data.skill_ids=f.getAll('skill_ids');
   data.child_agent_ids=f.getAll('child_agent_ids');data.flow_ids=f.getAll('flow_ids');
+  const rulesText=(f.get('rules_json')||'').trim();
+  try{data.rules=rulesText?JSON.parse(rulesText):{}}catch{throw Error('业务规则 JSON 格式不对，请检查括号和引号')}
+  delete data.rules_json;
   if(f.has('clear_legacy_mcp'))data.mcp=[]
   const saved=await api('save_agent',data);
   // Update shared state before closing so reopening the editor sees the saved values.

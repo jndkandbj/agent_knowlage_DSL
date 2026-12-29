@@ -52,6 +52,7 @@ async function showShowcase(){
      <button type="button" class="btn primary" data-sc="case-flow-run">${ico('Workflow',15)}一键运行采购工作流</button>
     </div>
     <div id="scCaseResult"></div>
+    <div id="scCaseRules"><div class="sc-status">正在读取审批规则…</div></div>
    </article>
    <article class="card sc-card">
     <div class="agentline"><span class="avatar violet">${ico('History',22)}</span>
@@ -106,6 +107,16 @@ async function scLoadCase(){
  host.innerHTML=(d.seeded?`<span class="tag mint">${ico('Check',13)}案例已就绪</span> ${esc(d.company)}`
   :`<span class="tag">案例准备中</span>`)
   +`<br><span class="hint">${d.default_mode==='model'?'已配置在线模型：点运行将真实派发子 Agent（约 1-2 分钟）。':'无在线模型：案例走离线确定性流程（明确标注，不冒充模型结果）。'}</span>`;
+ scRenderRules(d);
+}
+function scRenderRules(d){
+ const host=$('#scCaseRules');if(!host||!d.rules)return;
+ const audit=d.rules_audit||[];
+ host.innerHTML=`<div class="sc-rules"><h4>${ico('ShieldCheck',15)} 审批规则（采购编排 Agent 的业务规则）</h4>
+  <p class="hint">${esc(d.rules_text||'')}</p>
+  <p class="hint">规则是通用机制：每个专用智能体都可配置自己的业务规则。在「Agent 管理 → 采购编排 Agent → 业务规则」里修改，改动记审计；判定读配置，不写死在代码里。</p>
+  ${audit.length?`<div class="sc-rule-audit"><b>最近改动</b>${audit.map(a=>`<div>${esc(scTime(a.at))} · ${esc(a.actor||'管理员')}：阈值 ${esc(a.old?.approval_total_limit)} → ${esc(a.new?.approval_total_limit)} 元</div>`).join('')}</div>`:''}
+ </div>`;
 }
 function scCaseResultHtml(c){
  const rows=(c.rows||[]).map(r=>`<tr><td>${esc(r.supplier)}</td><td>${r.unit_price??'—'}</td><td>${esc(r.spec||'缺失')}</td><td>${r.delivery_days??'—'} 天</td><td>${r.eligible?'<span class="tag mint">合格</span>':'<span class="tag warn">排除</span>'} ${esc((r.flags||[]).join('；'))}</td></tr>`).join('');

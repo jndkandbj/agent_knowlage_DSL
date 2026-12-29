@@ -74,11 +74,53 @@ class ProcurementCaseTest(unittest.TestCase):
         big = dict(pc.SAMPLE_INPUT, quantity=50, idempotency_key="t-big")
         result = self.desk.call("case_run", {"input": big})
         self.assertEqual(result["status"], "waiting_approval")
-        self.assertTrue(any("5 万元" in r for r in result["approval_reasons"]))
+        self.assertTrue(any("50000" in r for r in result["approval_reasons"]))
         approved = self.desk.call("case_approve", {"case_id": result["id"], "approved": True})
         self.assertEqual(approved["status"], "archived")
         with self.assertRaises(ValueError):
             self.desk.call("case_approve", {"case_id": result["id"], "approved": True})
+
+    def test_04b_rules_configurable_flip_and_audit(self):
+        # 默认阈值 5 万：示例总额 12450 直接存档
+        first = self.desk.call("case_run", {"input": dict(pc.SAMPLE_INPUT, idempotency_key="rules-1")})
+        self.assertEqual(first["status"], "archived")
+        # 阈值改到 1 万：同一输入重新判定转审批，审计留痕
+        saved = self.desk.call("case_rules", {"rules": {"approval_total_limit": 10000}})
+        self.assertEqual(saved["rules"]["approval_total_limit"], 10000)
+        self.assertEqual(saved["audit"][0]["old"]["approval_total_limit"], 50000)
+        self.assertEqual(saved["audit"][0]["new"]["approval_total_limit"], 10000)
+        flipped = self.desk.call("case_run", {"input": dict(pc.SAMPLE_INPUT, idempotency_key="rules-1")})
+        self.assertEqual(flipped["status"], "waiting_approval")
+        self.assertTrue(any("10000" in r for r in flipped["approval_reasons"]))
+        status = self.desk.call("case_status", {})
+        self.assertEqual(status["rules"]["approval_total_limit"], 10000)
+        self.assertTrue(status["rules_audit"])
+        # 非法值拒绝且不落盘
+        with self.assertRaises(ValueError):
+            self.desk.call("case_rules", {"rules": {"approval_total_limit": -5}})
+        with self.assertRaises(ValueError):
+            self.desk.call("case_rules", {"rules": {"split_window_days": 999}})
+        self.assertEqual(self.desk.call("case_rules", {})["rules"]["approval_total_limit"], 10000)
+        # 恢复默认
+        reset = self.desk.call("case_rules", {"reset": True})
+        self.assertEqual(reset["rules"]["approval_total_limit"], 50000)
+        self.assertEqual(len(reset["audit"]), 2)
+
+    def test_04c_generic_agent_rules(self):
+        # 通用机制：任意专用智能体可挂自己的业务规则，采购只是实例
+        self.desk.call("case_seed", {})
+        info = self.desk.call("agent_rules", {"agent_id": "demo-procurement-review",
+                                              "rules": {"max_price_rise": 0.05, "strict": True}})
+        self.assertEqual(info["rules"]["max_price_rise"], 0.05)
+        self.assertEqual(info["audit"][0]["new"]["strict"], True)
+        with self.assertRaises(ValueError):
+            self.desk.call("agent_rules", {"agent_id": "demo-procurement-review",
+                                           "rules": {"bad": {"nested": 1}}})
+        with self.assertRaises(ValueError):
+            self.desk.call("agent_rules", {"agent_id": "system:default", "rules": {}})
+        # 采购编排 Agent 的规则走同一通道
+        via_generic = self.desk.call("agent_rules", {"agent_id": "demo-procurement-orchestrator"})
+        self.assertEqual(via_generic["rules"]["approval_total_limit"], 50000)
 
     def test_05_eval_24_cases(self):
         report = self.desk.call("eval_run", {"sync": True})
