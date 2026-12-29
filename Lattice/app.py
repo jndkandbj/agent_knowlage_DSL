@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import sys
 import threading
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from desk import Desk
@@ -46,17 +47,56 @@ def clear_service_state():
     except (OSError, ValueError, TypeError):
         pass
 
+def _is_loopback(host):
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def server_config(env=None):
+    env = os.environ if env is None else env
+    host = (env.get("LATTICE_HOST") or "127.0.0.1").strip()
+    try:
+        port = int(env.get("LATTICE_PORT") or 0)
+    except ValueError:
+        raise ValueError("LATTICE_PORT 须为 0 至 65535 的整数") from None
+    if not 0 <= port <= 65535:
+        raise ValueError("LATTICE_PORT 须为 0 至 65535 的整数")
+    origin = (env.get("LATTICE_PUBLIC_ORIGIN") or "").strip().rstrip("/")
+    token = env.get("LATTICE_ADMIN_TOKEN") or ""
+    if token and len(token) < 32:
+        raise ValueError("LATTICE_ADMIN_TOKEN 至少 32 字符")
+    if origin:
+        parts = urlsplit(origin)
+        if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query or parts.fragment or "*" in origin:
+            raise ValueError("LATTICE_PUBLIC_ORIGIN 须为无路径的 http/https 地址，如 https://lattice.example.com")
+        if parts.scheme == "http" and not _is_loopback(parts.hostname or ""):
+            if env.get("LATTICE_ALLOW_HTTP_PUBLIC_ORIGIN") != "1":
+                raise ValueError("公网 PUBLIC_ORIGIN 须使用 https；确需内网 http 请设置 LATTICE_ALLOW_HTTP_PUBLIC_ORIGIN=1")
+            print("警告：PUBLIC_ORIGIN 使用 http，管理员令牌可能明文传输", file=sys.stderr, flush=True)
+    if not _is_loopback(host):
+        if not token:
+            raise ValueError("非回环监听必须设置 LATTICE_ADMIN_TOKEN")
+        if not origin:
+            raise ValueError("非回环监听必须设置 LATTICE_PUBLIC_ORIGIN")
+    return dict(host=host, port=port, public_origin=origin, admin_token=token)
+
+
 class Api(ThreadingHTTPServer):
-    # WebView2 can open more connections for the initial assets than the
-    # default TCPServer backlog of five when Windows is under load.
     request_queue_size = 32
 
-    def __init__(self, desk):
+    def __init__(self, desk, host="127.0.0.1", port=0, public_origin="", admin_token=""):
         self.desk = desk
-        self.token = secrets.token_hex(32)
-        super().__init__(("127.0.0.1", 0), Handler)
+        self.fixed_token = bool(admin_token)
+        self.token = admin_token or secrets.token_hex(32)
+        self.public_origin = public_origin.rstrip("/")
+        super().__init__((host, port), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
-        self.url = f"http://{self.host}/#{self.token}"
+        self.allowed_hosts = {self.host, f"localhost:{self.server_port}"}
+        self.allowed_origins = {f"http://{self.host}", f"http://localhost:{self.server_port}"}
+        if self.public_origin:
+            self.allowed_hosts.add(urlsplit(self.public_origin).netloc)
+            self.allowed_origins.add(self.public_origin)
+        base = self.public_origin or f"http://{self.host}"
+        self.url = base + "/" if self.fixed_token else f"{base}/#{self.token}"
 
     def handle_error(self, request, client_address):
         pass
@@ -82,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        if self.headers.get("Host") != self.server.host:
+        if self.headers.get("Host") not in self.server.allowed_hosts:
             return self.send_error(403)
         name = self.path.removeprefix("/") or "index.html"
         if "/" not in name and "\\" not in name and ":" not in name and len(name) < 100:
@@ -93,8 +133,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
-        if (self.headers.get("Host") != self.server.host or
-            self.headers.get("Origin", "http://"+self.server.host) != "http://"+self.server.host or
+        origin = self.headers.get("Origin")
+        if (self.headers.get("Host") not in self.server.allowed_hosts or
+            (origin is not None and origin not in self.server.allowed_origins) or
             not secrets.compare_digest(self.headers.get("X-Lattice-Token", "").encode(), self.server.token.encode())
             or not self.path.startswith("/api/")):
             return self.send_error(403)
@@ -125,6 +166,11 @@ def main():
         parser.error('--init-data 必须与 --data 一起使用')
     if args.restore and not args.confirm_restore:
         parser.error('恢复会替换当前数据，请增加 --confirm-restore 明确确认')
+    try:
+        config = server_config()
+    except ValueError as exc:
+        print(f'无法启动智枢。{exc}', file=sys.stderr, flush=True)
+        return 1
     location = None
     backups = None
     desk = None
@@ -147,7 +193,7 @@ def main():
         print(f'备份目录 {backups.root}', file=sys.stderr, flush=True)
         if not location.is_default:
             print('当前显式使用自定义数据目录，默认工作区未改变', file=sys.stderr, flush=True)
-        with Api(desk) as server:
+        with Api(desk, **config) as server:
             write_service_state(server, location)
             print(server.url, flush=True)
             if args.desktop:

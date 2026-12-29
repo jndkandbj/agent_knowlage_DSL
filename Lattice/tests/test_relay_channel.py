@@ -119,3 +119,146 @@ class HandshakeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StateSyncTest(unittest.TestCase):
+    def test_snapshot_sanitized_and_ops(self):
+        import types
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["LATTICE_RELAY_STATE"] = os.path.join(home, "state.json")
+            self.addCleanup(os.environ.pop, "LATTICE_RELAY_STATE", None)
+            desk = FakeDesk(home)
+            records = {
+                "agent": [{"id": "a1", "name": "资料助手", "model_id": "local",
+                           "kb_ids": ["k1"], "modes": ["rag"], "tools": [],
+                           "prompt": "secret-prompt", "mcp": [{"token": "x"}]}],
+                "thread": [{"id": "t1", "title": "会话", "agent_id": "a1",
+                            "agent_name": "资料助手", "project": "/home/secret"}],
+                "mcp": [{"id": "m1", "name": "svc", "transport": "stdio",
+                         "enabled": True, "token": "tok", "cwd": "/secret"}],
+                "skill": [],
+            }
+            desk.db = types.SimpleNamespace(
+                all=lambda kind: records.get(kind, []),
+                flows=lambda: [{"id": "f1", "name": "流", "script": "secret-script",
+                                "run_count": 1, "last_run": None}],
+                messages=lambda tid, limit=200: [
+                    {"role": "user", "text": "hi", "at": 1}],
+                runs=lambda fid: [{"id": "r1", "status": "done"}],
+                get=lambda kind, ident: {"id": ident, "status": "done",
+                                         "result": "ok", "script": "x",
+                                         "events": [["log", "done"]]})
+            desk.kb = types.SimpleNamespace(
+                list_bases=lambda: [{"id": "k1", "name": "库", "modes": ["rag"],
+                                     "documents": 1}],
+                documents=lambda kb: [{"id": "d1", "title": "doc", "text": "full"}])
+            desk.catalog = types.SimpleNamespace(state=lambda: {
+                "models": [{"id": "local", "name": "本地", "provider": "local",
+                            "model": "m", "type": "chat", "has_key": False,
+                            "url": "http://internal", "key": "k"}],
+                "embeddings": False, "embedding": {}, "reranker": ""})
+            desk.links = types.SimpleNamespace(_state=lambda: {
+                "items": {"feishu": {"saved": True, "running": True,
+                                     "app_id": "aid", "allowed": ["u1"],
+                                     "has_secret": True}},
+                "events": [{"kind": "feishu", "message": "ok", "at": 1}],
+                "svg": "<svg/>"})
+            desk.jobs = {}
+            desk.active_threads = set()
+            desk.running_flows = {}
+            channel = rc.RelayChannel(desk, lambda ch, task: None,
+                                      log=lambda *a: None)
+            snap = channel._snapshot()
+            blob = json.dumps(snap, ensure_ascii=False)
+            for leaked in ("secret-prompt", "secret-script", "/home/secret",
+                           "http://internal", "aid", "<svg"):
+                self.assertNotIn(leaked, blob)
+            self.assertEqual(snap["agents"][0]["name"], "资料助手")
+            self.assertTrue(snap["channels"]["feishu"]["running"])
+            self.assertTrue(snap["mcp"][0]["has_token"])
+            # select_agent + get_thread + stop_task
+            sent = []
+            session = rc.Session(sent.append)
+            session.k_out = bytes(32)
+            session.ready = True
+            channel.sessions.add(session)
+            channel._handle_rpc(session, {"type": "select_agent", "agentId": "a1"})
+            self.assertEqual(channel.selected_agent_id, "a1")
+            channel._handle_rpc(session, {"type": "get_thread", "threadId": "t1"})
+            channel._handle_rpc(session, {"type": "get_kb_docs", "kbId": "k1"})
+            channel._handle_rpc(session, {"type": "get_flow_runs", "flowId": "f1"})
+            cancelled = []
+            job = types.SimpleNamespace(cancel=lambda: cancelled.append(1))
+            channel.tasks["task-1"] = {"id": "task-1", "title": "t",
+                                       "status": "running", "log": [], "job": job}
+            channel._handle_rpc(session, {"type": "stop_task", "taskId": "task-1"})
+            self.assertEqual(cancelled, [1])
+
+
+class StreamingTest(unittest.TestCase):
+    def test_delta_tool_sources_push(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["LATTICE_RELAY_STATE"] = os.path.join(home, "state.json")
+            self.addCleanup(os.environ.pop, "LATTICE_RELAY_STATE", None)
+            channel = rc.RelayChannel(FakeDesk(home), lambda ch, task: None,
+                                      log=lambda *a: None)
+            sent = []
+            session = rc.Session(sent.append)
+            session.k_out = bytes(32)
+            session.ready = True
+            channel.sessions.add(session)
+            phone = rc.Session(lambda obj: None)
+            phone.k_in = bytes(32)
+            task = {"id": "task-s", "title": "t", "status": "running",
+                    "log": [], "agent_name": "资料助手", "started": 1}
+            channel.on_job_event(task, "tool",
+                                 {"name": "search", "status": "running",
+                                  "summary": "正在检索"})
+            channel.on_job_event(task, "delta", "内测")
+            channel.on_job_event(task, "delta", "时间")
+            channel._flush_delta(task)
+            channel.on_job_event(task, "sources", [{"title": "示例手册"}])
+            msgs = [phone.open(f) for f in sent if f.get("t") == "enc"]
+            types = [m["type"] for m in msgs if m]
+            self.assertIn("tool_event", types)
+            self.assertIn("task_update", types)
+            delta = [m for m in msgs if m and m["type"] == "assistant_delta"]
+            self.assertEqual(delta[-1]["partial"], "内测时间")
+            src = [m for m in msgs if m and m["type"] == "sources"]
+            self.assertEqual(src[-1]["titles"], ["示例手册"])
+
+
+class RemoteControlPageTest(unittest.TestCase):
+    def _channel(self, home):
+        os.environ["LATTICE_RELAY_STATE"] = os.path.join(home, "state.json")
+        self.addCleanup(os.environ.pop, "LATTICE_RELAY_STATE", None)
+        return rc.RelayChannel(FakeDesk(home), lambda ch, task: None,
+                               log=lambda *a: None)
+
+    def test_status_refresh_and_revoke(self):
+        with tempfile.TemporaryDirectory() as home:
+            channel = self._channel(home)
+            st = channel.status()
+            self.assertTrue(st["enabled"])
+            self.assertFalse(st["connected"])
+            self.assertIsNone(st["pairing"])  # 未连接不发码
+            self.assertEqual(st["devices"], [])
+            self.assertNotIn("agentPriv", json.dumps(st))
+
+            channel.connected = True
+            st = channel.status()
+            self.assertTrue(st["pairing"]["code"].startswith("JARVIS1."))
+            self.assertGreater(st["pairing"]["expires_at"], time.time() * 1000)
+            old = st["pairing"]["code"]
+            refreshed = channel.refresh_pairing_code()
+            self.assertNotEqual(refreshed["code"], old)
+
+            channel.state["devices"]["phone-9"] = {
+                "pub": "x", "name": "测试手机", "pairedAt": 123}
+            channel._save_state()
+            st = channel.status()
+            self.assertEqual(st["devices"][0]["name"], "测试手机")
+            self.assertFalse(st["devices"][0]["online"])
+            self.assertTrue(channel.revoke_device("phone-9"))
+            self.assertFalse(channel.revoke_device("phone-9"))
+            self.assertEqual(channel.status()["devices"], [])

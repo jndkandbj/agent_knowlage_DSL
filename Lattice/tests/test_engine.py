@@ -118,7 +118,7 @@ class EngineTest(unittest.TestCase):
         path, headers, body = records[0]
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
-        self.assertEqual(headers["User-Agent"], "Lattice/0.6")
+        self.assertEqual(headers["User-Agent"], "Lattice/0.7")
         self.assertNotIn("tools", body)
         self.assertEqual(body["messages"], history)
 

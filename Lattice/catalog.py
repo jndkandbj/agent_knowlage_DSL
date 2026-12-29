@@ -1,4 +1,6 @@
 """Typed model profiles and application-wide retrieval settings."""
+import os
+import re
 import engine
 import model_services
 import model_discovery
@@ -17,6 +19,9 @@ def field(d, k, n=100, optional=False):
 
 
 def credentials(item):
+    env_name = item.get("api_key_env", "")
+    if env_name:
+        return dict(item, api_key=os.environ.get(env_name, ""))
     return dict(item, api_key=secret(item.get("key", ""), True))
 
 
@@ -66,7 +71,7 @@ class Catalog:
         models = [LOCAL]
         for item in self.db.all("model"):
             item.setdefault("type", "chat")
-            item["has_key"] = bool(item.pop("key", ""))
+            item["has_key"] = bool(item.pop("key", "")) or bool(item.get("api_key_env") and os.environ.get(item["api_key_env"]))
             models.append(item)
         saved = self.db.get("meta", "embedding", True)
         ident = saved.get("model_id", "")
@@ -87,10 +92,20 @@ class Catalog:
         if kind != "chat" and item["provider"] != "openai":
             raise ValueError("该类别不支持此接口协议")
         key = field(d, "api_key", 4096, True)
-        if not key and not d.get("clear_key") and old.get("key"):
+        env_name = field(d, "api_key_env", 128, True) or old.get("api_key_env", "")
+        if d.get("clear_key"):
+            env_name = ""
+        if env_name and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name):
+            raise ValueError("api_key_env 须为合法环境变量名")
+        if key and os.name != "nt":
+            raise ValueError("Linux 不明文保存 API Key，请填写 api_key_env 环境变量名并通过环境注入密钥")
+        if env_name:
+            key = os.environ.get(env_name, "")
+        elif not key and not d.get("clear_key") and old.get("key"):
             if any(old[k] != item[k] for k in ("url", "provider")):
                 raise ValueError("服务地址或协议已变更，请重新填写密钥，或勾选清空密钥")
             key = secret(old["key"], True)
+        item["api_key_env"] = env_name
         if key and (not key.isascii() or not key.isprintable()):
             raise ValueError("API 密钥格式不正确")
         item["api_key"] = key
@@ -186,7 +201,7 @@ class Catalog:
                     tail = " (" + str(suffix) + ")"
                     name = base[:60-len(tail)] + tail
                 names.add(name.casefold())
-                item.update(id=uid(), name=name, revision=uid(), key=source.get("key", ""))
+                item.update(id=uid(), name=name, revision=uid(), key=source.get("key", ""), api_key_env=source.get("api_key_env", ""))
                 created.append(item)
             self.db.put_many("model", created)
         return {"ids": [item["id"] for item in created], "skipped": skipped}
@@ -195,7 +210,8 @@ class Catalog:
         item = dict(self._draft(d), **identity, revision=uid())
         active = item["type"] == "embedding" and self.active("embedding") == item["id"]
         embedder = _Embedder(item) if active else None
-        item["key"] = secret(item.pop("api_key"))
+        item["key"] = "" if item.get("api_key_env") else secret(item.pop("api_key"))
+        item.pop("api_key", None)
         self.db.put("model", item)
         if active:
             self.kb.set_embedder(embedder)
@@ -228,6 +244,30 @@ class Catalog:
                               dict(id=current or uid(), name=name))
             ident = saved["id"]
         return self.set_active(dict(type="embedding", id=ident))
+
+    def setup_status(self):
+        models = []
+        configured, reason = False, "尚未配置可用模型"
+        for m in self.state()["models"]:
+            demo = m["id"] == "local" or bool(m.get("demo"))
+            models.append(dict(id=m["id"], name=m["name"], type=m.get("type", "chat"),
+                               provider=m.get("provider", ""), model=m.get("model", ""),
+                               has_key=bool(m.get("has_key")), demo=demo,
+                               api_key_env=m.get("api_key_env", "")))
+            if not demo and m.get("has_key"):
+                configured, reason = True, "存在非演示模型且已配置密钥"
+        if not configured:
+            for m in models:
+                if m["id"] != "local" and m["provider"] == "local":
+                    try:
+                        self.test(dict(id=m["id"], type=m["type"], provider="local",
+                                       model=m["model"], url="", api_key=""))
+                        configured, reason = True, "本地可用模型已通过连接测试"
+                        break
+                    except Exception:
+                        pass
+        return dict(needs_setup=not configured, reason=reason, models=models,
+                    credential_storage="windows_dpapi" if os.name == "nt" else "environment_variable")
 
     def search(self, kb_ids, query, modes=None, limit=8):
         if type(limit) is not int or not 1 <= limit <= 100:

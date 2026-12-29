@@ -60,6 +60,33 @@ result = f"## 资料摘录\\n{facts}\\n\\n## 验收核对\\n{review}"
 '''
 
 
+REPLAY_RETENTION_MS = 3 * 24 * 3600 * 1000
+_SENSITIVE = ("api_key", "token", "authorization", "password", "secret")
+
+
+def redact(value, depth=0):
+    if depth > 8:
+        return "…"
+    if isinstance(value, dict):
+        return {k: ("***" if any(t in k.lower() for t in _SENSITIVE) else redact(v, depth + 1))
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact(v, depth + 1) for v in value[:500]]
+    if isinstance(value, str) and len(value) > 2000:
+        return value[:2000] + "…[已截断]"
+    return value
+
+
+def _page(d, total):
+    try:
+        page, size = int(d.get("page", 1)), int(d.get("page_size", 20))
+    except (TypeError, ValueError):
+        raise ValueError("分页参数无效") from None
+    if page < 1 or not 1 <= size <= 100:
+        raise ValueError("分页参数无效")
+    return page, size, (total + size - 1) // size
+
+
 def options(d, key, allowed):
     values = d.get(key, [])
     if not isinstance(values, list) or any(not isinstance(v, str) or v not in allowed for v in values):
@@ -216,6 +243,7 @@ class Job:
         self.thread_id = ''
         self.request_id = ''
         self.started = int(time.time()*1000)
+        self.on_approval = None
 
     def emit(self, kind, data):
         with self.lock:
@@ -240,7 +268,10 @@ class Job:
                 break
         with self.lock:
             self.pending = None
-            return self.decision and not self.stop.is_set()
+            result = self.decision and not self.stop.is_set()
+        if self.on_approval:
+            self.on_approval(name, details, result)
+        return result
 
     def respond(self, request, accepted):
         with self.lock:
@@ -279,9 +310,15 @@ class RelayJob(Job):
         self.task = task
 
     def approve(self, name, details):
-        if self.stop.is_set():
-            return False
-        return self.channel.request_approval(self.task, name, details)
+        result = False if self.stop.is_set() else self.channel.request_approval(self.task, name, details)
+        if self.on_approval:
+            self.on_approval(name, details, result)
+        return result
+
+    def emit(self, kind, data):
+        super().emit(kind, data)
+        # 流式事件（delta/tool/sources）实时推到手机，与电脑端同一事件源
+        self.channel.on_job_event(self.task, kind, data)
 
 
 class Desk:
@@ -308,6 +345,7 @@ class Desk:
         if demo_resources:
             self.ensure_demo_resources()
         self.catalog.restore()  # The built-in sample is always indexed offline.
+        self.cleanup_replays()
         if data_manager:
             data_manager.bind(self)
         # Relay 渠道默认关闭，LATTICE_RELAY_ENABLED=1 时才连接（见 RELAY.md）。
@@ -406,6 +444,125 @@ class Desk:
         self.save_agent(dict(name="资料助手", model_id="local", kb_ids=[base["id"]], modes=MODES,
                              prompt="请围绕项目资料准确回答，标出原文出处。", color="green"))
         self.db.put("flow", {"name": "资料查询与验收核对", "script": SCRIPT, "question": "星桥项目何时内测，有哪些验收要求？"})
+
+    # ---- 演示数据 / 配置向导 / 任务回放（求职展示后端） ----
+    def _demo_manifest(self):
+        return self.db.get("meta", "demo_manifest", True)
+
+    def demo_status(self):
+        manifest = self._demo_manifest()
+        legacy = [b["name"] for b in self.kb.list_bases() if "示例" in b["name"]]
+        return dict(seeded=bool(manifest.get("items")), items=manifest.get("items", {}),
+                    seeded_at=manifest.get("seeded_at"),
+                    note="重置只删除 manifest 记录的演示数据；无标记的遗留示例（seed）不在范围内，不会被删除。",
+                    legacy_examples=legacy)
+
+    def demo_seed(self):
+        with self.lock:
+            if self._demo_manifest().get("items"):
+                return dict(self.demo_status(), created=False)
+            now = int(time.time() * 1000)
+            base = self.kb.create_base("演示 · 企业知识库")
+            doc = self.kb.add_document(base["id"], "演示手册.md", SAMPLE)
+            agent = self.db.put("agent", dict(
+                id="demo-agent", demo=True, name="演示助手", model_id="local",
+                kb_ids=[base["id"]], modes=MODES, follow_modes=False, tools=[], mcp=[],
+                mcp_ids=[], skill_ids=[], child_agent_ids=[], flow_ids=[],
+                prompt="围绕演示资料准确回答，标出出处。", color="blue", revision=uid()))
+            flow = self.db.put("flow", dict(
+                id="demo-flow", demo=True, name="演示 · 资料查询与验收",
+                script='result = ask("演示助手", question)', question="星桥项目何时内测？",
+                folder="", description="演示工作流", tags=["演示"], favorite=False,
+                archived=False, created=now))
+            thread = self.db.put("thread", dict(
+                id="demo-thread", demo=True, agent_id=agent["id"], agent_name=agent["name"],
+                title="演示对话", external=False, revision=agent["revision"],
+                model_id="local", project=""))
+            chat_run = self.db.put("chat_run", dict(
+                id="demo-chat-run", demo=True, thread_id=thread["id"], agent_id=agent["id"],
+                model_id="local", status="done", started=now, ended=now + 1000,
+                elapsed_ms=1000, partial="星桥项目计划于 6 月 18 日开放内测。",
+                events=[["tool", {"name": "search_knowledge", "result": "命中演示手册"}],
+                        ["approval", {"tool": "demo_tool", "approved": True, "at": now}]],
+                approval_history_available=True))
+            run = self.db.put("run", dict(
+                id="demo-run", demo=True, flow_id=flow["id"], name=flow["name"],
+                script=flow["script"], question=flow["question"], channel="",
+                status="done", started=now, ended=now + 2000, elapsed_ms=2000,
+                result="演示运行完成", events=[["approval", {"tool": "demo_tool", "approved": True, "at": now}]],
+                approval_history_available=True))
+            items = dict(kb=[base["id"]], agent=[agent["id"]], flow=[flow["id"]],
+                         thread=[thread["id"]], chat_run=[chat_run["id"]], run=[run["id"]])
+            self.db.put("meta", dict(id="demo_manifest", items=items, seeded_at=now))
+            return dict(self.demo_status(), created=True)
+
+    def demo_reset(self, d):
+        if d.get("confirm") != "RESET_DEMO":
+            raise ValueError("重置演示数据须传 confirm=RESET_DEMO")
+        with self.lock:
+            manifest = self._demo_manifest()
+            if not manifest.get("items"):
+                return dict(self.demo_status(), reset=False)
+            if self.data_manager:
+                self.data_manager.create()  # 快照失败抛错中止，不删任何数据
+            items = manifest["items"]
+            with self.data_gate.operation():
+                for kind in ("chat_run", "run", "thread", "flow", "agent"):
+                    for ident in items.get(kind, []):
+                        self.db.remove(kind, ident)
+                for kb_id in items.get("kb", []):
+                    try:
+                        self.kb.delete_base(kb_id)
+                    except KeyError:
+                        pass
+                self.db.remove("meta", "demo_manifest")
+            return dict(self.demo_status(), reset=True)
+
+    def cleanup_replays(self):
+        cutoff = int(time.time() * 1000) - REPLAY_RETENTION_MS
+        removed = 0
+        for kind in ("chat_run", "run"):
+            for item in self.db.all(kind):
+                stamp = item.get("ended") or item.get("started") or 0
+                if item.get("status") != "running" and stamp and stamp < cutoff:
+                    self.db.remove(kind, item["id"])
+                    removed += 1
+        return removed
+
+    def replay_list(self, d):
+        self.cleanup_replays()
+        kind = d.get("kind", "")
+        if kind not in ("", "chat_run", "run"):
+            raise ValueError("kind 须为 chat_run 或 run")
+        items = []
+        for k in ((kind,) if kind else ("chat_run", "run")):
+            for item in self.db.all(k):
+                items.append(dict(id=item["id"], kind=k, status=item.get("status", ""),
+                                  started=item.get("started"), ended=item.get("ended"),
+                                  elapsed_ms=item.get("elapsed_ms"),
+                                  name=item.get("name") or item.get("thread_id", ""),
+                                  question=(item.get("question") or "")[:200],
+                                  approval_history_available=bool(item.get("approval_history_available"))))
+        items.sort(key=lambda x: x.get("started") or 0, reverse=True)
+        page, size, pages = _page(d, len(items))
+        return dict(items=items[(page - 1) * size: page * size], total=len(items),
+                    page=page, page_size=size, pages=pages, retention_days=3)
+
+    def replay_detail(self, d):
+        self.cleanup_replays()
+        kind = d.get("kind", "")
+        if kind not in ("chat_run", "run"):
+            raise ValueError("kind 须为 chat_run 或 run")
+        item = self.db.get(kind, d.get("id", ""))
+        events = item.get("events", [])
+        page, size, pages = _page(d, len(events))
+        detail = {k: v for k, v in item.items() if k != "events"}
+        return dict(kind=kind, detail=redact(detail),
+                    approval_history_available=bool(item.get("approval_history_available")),
+                    events=redact(events[(page - 1) * size: page * size]),
+                    events_total=len(events), page=page, page_size=size, pages=pages,
+                    retention_days=3)
+
 
     def close(self):
         if getattr(self, "relay", None):
@@ -976,6 +1133,10 @@ class Desk:
             self.running_flows[ident] = flow["id"]
             if resume_id:
                 self.resuming_runs.add(resume_id)
+        job.on_approval = lambda name, details, ok: (
+            record['events'].append(['approval', dict(tool=name, details=redact(details), approved=bool(ok),
+                                                      at=int(time.time()*1000))]),
+            self.db.put('run', record))
         checkpoint = Checkpoints(record, lambda: self.db.put('run', record),
                                  (previous or {}).get('checkpoints', []), d.get('retry_uncertain') is True)
         job.emit('flow_run', {'id': ident})
@@ -1055,8 +1216,40 @@ class Desk:
             if not self.data_manager:
                 raise ValueError('请通过 app.py 启动后管理数据备份')
             return self.data_manager.call(d)
+        if action == 'demo_reset':
+            # demo_reset 先做独占快照，快照要求无 operation 在跑；
+            # 若经下面的 operation 包装进入，自身计数会让快照永远忙碌。
+            # 删除阶段由 demo_reset 内部再进 operation 保护。
+            return self.demo_reset(d)
         with self.data_gate.operation():
             return self._call(action, d)
+
+    def relay_call(self, d):
+        """电脑端远程控制页本地 API（仅本机鉴权通道可达）。"""
+        from relay_channel import DEFAULT_PHONE_URL, DEFAULT_RELAY
+        import os
+        relay = getattr(self, "relay", None)
+        if relay is None:
+            return {"enabled": False, "connected": False,
+                    "relay_url": os.environ.get(
+                        "LATTICE_RELAY_URL", DEFAULT_RELAY),
+                    "phone_url": os.environ.get(
+                        "LATTICE_RELAY_PHONE_URL", DEFAULT_PHONE_URL),
+                    "pairing": None, "devices": []}
+        sub = d.get("action", "status")
+        if sub == "status":
+            return relay.status()
+        if sub == "refresh_code":
+            relay.refresh_pairing_code()
+            return relay.status()
+        if sub == "revoke":
+            device_id = d.get("device_id", "")
+            if not isinstance(device_id, str) or not device_id:
+                raise ValueError("设备标识无效")
+            if not relay.revoke_device(device_id):
+                raise ValueError("该设备不在已配对列表中")
+            return relay.status()
+        raise ValueError("未知远程控制操作")
 
     def _call(self, action, d):
         request_id = d.get('request_id', '')
@@ -1064,6 +1257,18 @@ class Desk:
             raise ValueError('请求标识无效')
         if action == "state":
             return self.state()
+        if action == "demo_status":
+            return self.demo_status()
+        if action == "demo_seed":
+            return self.demo_seed()
+        if action == "demo_reset":
+            return self.demo_reset(d)
+        if action == "setup_status":
+            return self.catalog.setup_status()
+        if action == "replay_list":
+            return self.replay_list(d)
+        if action == "replay_detail":
+            return self.replay_detail(d)
         if action == "test_model":
             return self.catalog.test(d)
         if action == 'test_mcp':
@@ -1084,6 +1289,8 @@ class Desk:
             return self.kb_call(d)
         if action == "channels":
             return self.links.call(d["action"], d)
+        if action == "relay":
+            return self.relay_call(d)
         if action == "messages":
             t = self.db.get("thread", d["id"])
             if t["external"]:

@@ -34,18 +34,22 @@ const projectToolsNames=Object.fromEntries(Object.entries(toolsNames).filter(([i
 const sleep=ms=>new Promise(ok=>setTimeout(ok,ms));
 function toast(text){
  const el=document.createElement('div');el.className='toast';el.textContent=text;
- $('#notices').replaceChildren(el);setTimeout(()=>el.remove(),3000)
+ $('#notices').replaceChildren(el);setTimeout(()=>el.remove(),text.length>42?6500:3200)
 }
 async function api(action,data={}){
- const r=await fetch('/api/'+action,{method:'POST',headers:{'X-Lattice-Token':token,'Content-Type':'application/json'},body:JSON.stringify(data)});
- if(r.status===403) throw Error('当前窗口的连接已经失效，请重启应用。');
- const o=await r.json();
- if(!r.ok)throw Error(o.error||'服务请求失败');
+ let r;
+ try{r=await fetch('/api/'+action,{method:'POST',headers:{'X-Lattice-Token':token,'Content-Type':'application/json'},body:JSON.stringify(data)})}
+ catch(e){throw friendlyError(e,action)}
+ let o=null;try{o=await r.json()}catch{/* 非 JSON 响应按状态码翻译 */}
+ if(!r.ok){
+  const err=new Error(o?.error||('服务请求失败（'+r.status+'）'));err.status=r.status;
+  throw friendlyError(err,action)
+ }
  return o.data
 }
 async function refresh(){S=await api('state');if(!lookup(S.agents,chosen))chosen=S.agents[0]?.id||'';drawRail()}
 function drawRail(){
- const nav=[['chat','SquarePen','新对话'],['agents','Bot','Agent 管理'],['knowledge','Library','知识库'],['flows','Workflow','工作流'],['channels','MessagesSquare','消息渠道']];
+ const nav=[['chat','SquarePen','新对话'],['agents','Bot','Agent 管理'],['knowledge','Library','知识库'],['flows','Workflow','工作流'],['channels','MessagesSquare','消息渠道'],['remote','Monitor','远程控制'],['showcase','Sparkles','演示中心']];
  const active=['mcp','skills','data'].includes(view)?'models':view;
  const item=([key,icon,label])=>`<button class="navbtn ${active===key&&!(key==='chat'&&current)?'active':''}" data-act="nav" data-id="${key}" title="${label}">${ico(icon,18)}<span>${label}</span>${key==='chat'?'<kbd>Ctrl N</kbd>':''}</button>`;
  const compact=rail.classList.contains('small');
@@ -55,7 +59,7 @@ function drawRail(){
  <nav>${nav.map(item).join('')}${compact?tasks:''}</nav>
  <div class="historyHead">最近对话${ib('search-threads','Search','查找对话')}</div>
  <div class="history">${S.threads.map(t=>`<div class="hitem ${t.id===current&&view==='chat'?'current':''}"><button class="open elide" data-act="thread" data-id="${t.id}" title="${esc(t.agent_name+' · '+t.title)}">${esc(t.title)}</button>${ib('del-thread','Trash2','删除对话',t.id,'danger')}</div>`).join('')||'<div class="hist-empty">对话会保存在本机</div>'}</div>
- <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.6</small></div></div>`
+ <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.7</small></div></div>`
 }
 function dialog({title,html,ok='保存',save,width=550,setup,style='primary',cancel='取消'}){
  return new Promise(resolve=>{
@@ -94,7 +98,9 @@ async function navigate(next,id=''){
  if(next==='data')await showData();
  if(next==='flows')await showFlows(id);
  if(next==='knowledge')await showKnowledge(id);
- if(next==='channels')await showChannels(id)
+ if(next==='channels')await showChannels(id);
+ if(next==='remote')await showRemote();
+ if(next==='showcase')await showShowcase()
 }
 function availableModes(ids){
  const modes=new Set(S.bases.filter(b=>ids.includes(b.id)).flatMap(b=>b.modes));

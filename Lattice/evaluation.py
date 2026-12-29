@@ -210,7 +210,7 @@ def evaluate(dataset, model_config, offline=True):
         "mode": "offline-fixture" if offline else "configured-model",
         "model": {key: config[key] for key in ('name', 'provider', 'model', 'context_tokens',
                   'output_tokens', 'output_parameter', 'stream_usage') if key in config},
-        "environment": {"python": platform.python_version(), "system": platform.platform(), "version": "0.6"},
+        "environment": {"python": platform.python_version(), "system": platform.platform(), "version": "0.7"},
         "cases": [], "passed": 0, "failed": 0,
     }
     try:

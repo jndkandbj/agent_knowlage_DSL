@@ -131,7 +131,7 @@ class DesktopIntegration(unittest.TestCase):
         with fake_model(None) as (cfg, _):
             skill = self.desk.call("skills", {"op": "save", "name": "review", "content": "# 复核\n检查结论"})
             flow = self.desk.call("save_flow", {"name": "绑定流程", "script": "result = question.upper()"})
-            model = self.desk.call("save_model", dict(cfg, name="Agent 资源测试模型"))
+            model = self.desk.call("save_model", dict(cfg, name="Agent 资源测试模型", api_key=TOKEN if os.name == "nt" else ""))
             child = self.desk.call("save_agent", dict(
                 name="子助手", model_id=model["id"], kb_ids=[self.kb], modes=MODES,
                 tools=[], mcp=[], mcp_ids=[], skill_ids=[skill["id"]]))
@@ -144,7 +144,7 @@ class DesktopIntegration(unittest.TestCase):
                         action(("read_skill", {"name": "review"})), final("子 Agent 已完成"),
                         action(("run_workflow", {"workflow": flow["id"], "question": "hello"})),
                         final("父 Agent 已完成")) as (runtime_cfg, records):
-            model = self.desk.call("save_model", dict(runtime_cfg, id=model["id"],
+            model = self.desk.call("save_model", dict(runtime_cfg, id=model["id"], api_key=TOKEN if os.name == "nt" else "",
                                                        name="Agent 资源测试模型"))
             parent = self.desk.call("save_agent", dict(parent, model_id=model["id"]))
             self.assertEqual(parent["child_agent_ids"], [child["id"]])
@@ -178,7 +178,7 @@ class DesktopIntegration(unittest.TestCase):
                                      flow_ids=[flow["id"]])
         with fake_model(action(("run_workflow", {"workflow": flow["id"], "question": "hello"})),
                         final("流程已完成")) as (cfg, records):
-            model = self.desk.call("save_model", dict(cfg, name="工作流调用模型"))
+            model = self.desk.call("save_model", dict(cfg, name="工作流调用模型", api_key=TOKEN if os.name == "nt" else ""))
             agent = self.desk.call("save_agent", dict(agent, model_id=model["id"]))
             job = Job()
             job.approve = lambda name, details: name == "run_workflow" and flow["id"] in details
@@ -274,7 +274,7 @@ class DesktopIntegration(unittest.TestCase):
     def test_new_chat_model_is_selected_once_and_pinned_to_thread(self):
         with fake_model(final("第一轮"), final("第二轮"), final("第三轮")) as (cfg, records):
             agent = self.model_agent(cfg, tools=[], mcp=[])
-            alternate = self.desk.call("save_model", dict(cfg, name="备用对话模型", model="second-model"))
+            alternate = self.desk.call("save_model", dict(cfg, name="备用对话模型", model="second-model", api_key=TOKEN if os.name == "nt" else ""))
             first = self.desk.chat({"agent_id": agent["id"], "model_id": alternate["id"],
                                     "question": "用备用模型开始"}, Job())
             self.assertEqual(self.desk.db.get("thread", first["thread_id"])["model_id"], alternate["id"])

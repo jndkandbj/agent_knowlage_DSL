@@ -1,0 +1,14 @@
+/* 远程控制页（与智枢浅色/智枢绿一致） */
+.rc-grid{grid-template-columns:repeat(auto-fill,minmax(min(430px,100%),1fr))}
+.rc-card{gap:12px}
+.rc-desc{height:auto!important;-webkit-line-clamp:unset!important}
+.rc-env{margin:0}
+.rc-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rc-row .btn{text-decoration:none}
+.rc-on{color:#12654c!important}
+.rc-off{color:#9a6a2a;background:#fff6e8}
+.rc-code{font-family:Consolas,"Microsoft YaHei UI",monospace;font-size:15px;font-weight:600;
+ line-height:1.7;word-break:break-all;background:#f0f7f3;border:1px dashed #9ed5bf;
+ border-radius:12px;padding:16px;color:#0e614b;user-select:all}
+.rc-h2{font-size:17px;margin:28px 0 14px;font-weight:650}
+.rc-note{margin-top:22px}

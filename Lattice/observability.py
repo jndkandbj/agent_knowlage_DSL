@@ -7,10 +7,19 @@ class RecordedJob:
     def __init__(self, job, store, thread_id, agent_id, model_id):
         self.job, self.store = job, store
         self.record = dict(id=job.id, thread_id=thread_id, agent_id=agent_id, model_id=model_id,
-                           status='running', started=int(time.time()*1000), events=[], partial='')
+                           status='running', started=int(time.time()*1000), events=[], partial='', approval_history_available=True)
         self.last_save = 0
+        job.on_approval = self._approval
         self.record_lock = threading.RLock()
         self.flush()
+
+    def _approval(self, name, details, approved):
+        with self.record_lock:
+            if len(self.record['events']) < 2000:
+                self.record['events'].append(['approval', dict(
+                    tool=name, details=str(details)[:2000], approved=bool(approved),
+                    at=int(time.time()*1000))])
+            self.flush()
 
     def __getattr__(self, key):
         return getattr(self.job, key)

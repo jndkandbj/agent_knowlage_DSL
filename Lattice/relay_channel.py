@@ -36,6 +36,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_RELAY = "https://alma-relay.vanhyningjodoin.workers.dev"
+DEFAULT_PHONE_URL = "https://jarvis-phone-01v.pages.dev/"
 APPROVAL_TIMEOUT = 120  # 秒，与 App 约定一致，超时默认拒绝
 
 
@@ -475,6 +476,9 @@ class RelayChannel:
         self.job_factory = job_factory
         self.log = log
         self.relay = os.environ.get("LATTICE_RELAY_URL", DEFAULT_RELAY).rstrip("/")
+        self.phone_url = os.environ.get(
+            "LATTICE_RELAY_PHONE_URL", DEFAULT_PHONE_URL)
+        self.connected = False
         self.agent_ref = os.environ.get("LATTICE_RELAY_AGENT", "资料助手")
         state_path = os.environ.get("LATTICE_RELAY_STATE")
         self.state_file = Path(state_path) if state_path else \
@@ -489,6 +493,8 @@ class RelayChannel:
         self.tasks = {}
         self.task_seq = 0
         self.pending_approvals = {}
+        self.selected_agent_id = ""
+        self._section_hashes = {}
         self.lock = threading.Lock()
         self.ws = None
         self.stopped = threading.Event()
@@ -539,6 +545,46 @@ class RelayChannel:
                    "agentPub": spki_b64(_mul(self.agent_priv))}
         return "JARVIS1." + _b64u(json.dumps(payload).encode())
 
+    def refresh_pairing_code(self):
+        """作废旧配对码并生成新码（电脑端远程控制页调用）。"""
+        with self.lock:
+            self.enroll = None
+            code = self.new_pairing_code()
+            return {"code": code, "expires_at": self.enroll["exp"]}
+
+    def revoke_device(self, device_id):
+        """撤销单个已配对设备并断开其在线会话。"""
+        with self.lock:
+            existed = self.state.get("devices", {}).pop(device_id, None)
+            if existed is not None:
+                self._save_state()
+            for session in list(self.sessions):
+                if session.device_id == device_id:
+                    session.ready = False
+                    self.sessions.discard(session)
+        if existed is not None:
+            self.log(f"[Relay] 已撤销设备：{device_id}")
+        return existed is not None
+
+    def status(self):
+        """电脑端远程控制页状态（不含任何密钥）。"""
+        online = {s.device_id for s in self.sessions if s.ready}
+        pairing = None
+        if self.connected:
+            code = self.new_pairing_code()
+            pairing = {"code": code, "expires_at": self.enroll["exp"]}
+        devices = [{"id": device_id,
+                    "name": info.get("name") or "手机",
+                    "paired_at": info.get("pairedAt", 0),
+                    "online": device_id in online}
+                   for device_id, info in
+                   sorted(self.state.get("devices", {}).items(),
+                          key=lambda item: item[1].get("pairedAt", 0))]
+        return {"enabled": True, "connected": self.connected,
+                "relay_url": self.relay, "phone_url": self.phone_url,
+                "agent": self.agent_ref, "pairing": pairing,
+                "devices": devices}
+
     def _registration_key(self):
         secret = os.environ.get("RELAY_TOKEN_SECRET")
         if secret:
@@ -556,6 +602,8 @@ class RelayChannel:
         self.thread = threading.Thread(target=self._run, daemon=True,
                                        name="relay-channel")
         self.thread.start()
+        threading.Thread(target=self._watch_state, daemon=True,
+                         name="relay-state-watch").start()
         return self
 
     def stop(self):
@@ -577,11 +625,19 @@ class RelayChannel:
             backoff = min(backoff * 2, 30)
 
     def _connect_once(self):
+        try:
+            self._connect_loop()
+        finally:
+            self.connected = False
+            self.registered.clear()
+            self.sessions.clear()
+
+    def _connect_loop(self):
         url = self.relay.replace("http", "ws", 1) + "/agent?th=" + self.token_hash
         self.ws = WebSocket(url)
         bridged = {}
         register = {"t": "register", "tokenHash": self.token_hash,
-                    "name": "lattice-pc", "ver": "0.6", "proto": 1, "resume": []}
+                    "name": "lattice-pc", "ver": "0.7", "proto": 1, "resume": []}
         key = self._registration_key()
         if key:
             register["key"] = key
@@ -596,6 +652,7 @@ class RelayChannel:
                 continue
             kind = frame.get("t")
             if kind == "registered":
+                self.connected = True
                 self.registered.set()
                 self.log("[Relay] 已注册，等待手机连接…")
                 self.log("========== 手机配对码（10 分钟内有效）==========")
@@ -707,14 +764,189 @@ class RelayChannel:
     def _push_task(self, task):
         self.broadcast({"type": "task_update", "task": {
             "id": task["id"], "title": task["title"],
-            "status": task["status"], "log": task["log"][-20:]}})
+            "status": task["status"], "log": task["log"][-20:],
+            "agentName": task.get("agent_name", ""),
+            "started": task.get("started", 0)}})
+
+    def on_job_event(self, task, kind, data):
+        """Desk 流式事件 → 手机增量推送（与电脑端同一事件源）。
+
+        delta 分段合并（≥120ms 或 ≥240 字发一帧，避免逐 token 加密开销）；
+        tool/sources 转成任务日志与来源标题。最终全文仍由
+        assistant_message 兜底，旧版手机网页忽略未知类型即可。
+        """
+        try:
+            if kind == "delta" and isinstance(data, str) and data:
+                task["_delta_buf"] = task.get("_delta_buf", "") + data
+                now = time.monotonic()
+                if now - task.get("_delta_at", 0) >= 0.12 \
+                        or len(task["_delta_buf"]) >= 240:
+                    self._flush_delta(task)
+            elif kind == "tool" and isinstance(data, dict):
+                name = str(data.get("name", "工具"))[:80]
+                summary = str(data.get("summary", ""))[:200]
+                status = str(data.get("status", ""))
+                line = f"{name}：{summary}" if summary else name
+                if not task["log"] or task["log"][-1] != line:
+                    task["log"].append(line)
+                self.broadcast({"type": "tool_event", "taskId": task["id"],
+                                "name": name, "status": status,
+                                "summary": summary})
+                self._push_task(task)
+            elif kind == "sources" and isinstance(data, (list, tuple)):
+                titles = [self._clip(s.get("title"), 200)
+                          for s in data[:10] if isinstance(s, dict)]
+                if titles:
+                    task["sources"] = titles
+                    self.broadcast({"type": "sources", "taskId": task["id"],
+                                    "titles": titles})
+        except Exception:
+            pass  # 推送失败不影响任务本身
+
+    def _flush_delta(self, task):
+        buf = task.pop("_delta_buf", "")
+        task["_delta_at"] = time.monotonic()
+        if buf:
+            task["partial"] = task.get("partial", "") + buf
+            self.broadcast({"type": "assistant_delta", "taskId": task["id"],
+                            "text": buf, "partial": task["partial"][-8000:]})
+
+
+    # ---- 状态同步（快照 + 增量，全部脱敏）----
+    @staticmethod
+    def _clip(value, limit=500):
+        text = "" if value is None else str(value)
+        return text[:limit]
+
+    def _public_tasks(self):
+        return [{"id": t["id"], "title": t["title"], "status": t["status"],
+                 "log": t["log"][-20:], "agentId": t.get("agent_id", ""),
+                 "agentName": t.get("agent_name", ""),
+                 "started": t.get("started", 0)}
+                for t in self.tasks.values()]
+
+    def _snapshot(self):
+        desk, db = self.desk, getattr(self.desk, "db", None)
+        def safe(fn, fallback):
+            try:
+                return fn()
+            except Exception:
+                return fallback
+        agents = []
+        for a in safe(lambda: db.all("agent"), []) if db else []:
+            agents.append({k: a.get(k) for k in
+                           ("id", "name", "model_id", "kb_ids", "modes",
+                            "tools", "color", "updated")})
+        selected = self._resolve_agent()
+        threads = []
+        for t in safe(lambda: db.all("thread"), []) if db else []:
+            threads.append({k: t.get(k) for k in
+                            ("id", "title", "agent_id", "agent_name",
+                             "model_id", "external", "updated")})
+        bases = safe(lambda: desk.kb.list_bases(), []) if hasattr(desk, "kb") else []
+        flows = []
+        for f in safe(lambda: db.flows(), []) if db else []:
+            flows.append({k: f.get(k) for k in
+                          ("id", "name", "description", "tags", "folder",
+                           "favorite", "archived", "question", "run_count",
+                           "last_run", "created", "updated")})
+        models = {"models": [], "embeddings": False, "reranker": ""}
+        if hasattr(desk, "catalog"):
+            raw = safe(lambda: desk.catalog.state(), {})
+            models = {
+                "models": [{k: m.get(k) for k in
+                            ("id", "name", "provider", "model", "type",
+                             "has_key", "context_tokens", "output_tokens")}
+                           for m in raw.get("models", [])],
+                "embeddings": bool(raw.get("embeddings")),
+                "embeddingModel": (raw.get("embedding") or {}).get("model", ""),
+                "reranker": raw.get("reranker", ""),
+            }
+        channels = {"relay": {"running": self.registered.is_set(),
+                              "devices": len(self.state.get("devices", {})),
+                              "sessions": len(self.sessions)}}
+        if hasattr(desk, "links"):
+            raw = safe(lambda: desk.links._state(), {})
+            for kind, item in (raw.get("items") or {}).items():
+                channels[kind] = {k: item.get(k) for k in
+                                  ("saved", "running", "target_type",
+                                   "agent_id", "flow_id", "needs_review",
+                                   "has_secret", "has_token", "authorized")}
+            channels["events"] = [
+                {"kind": e.get("kind"), "message": self._clip(e.get("message"), 200),
+                 "at": e.get("at")} for e in (raw.get("events") or [])[:20]]
+        desktop_jobs, desktop_approvals = [], []
+        for job in list(getattr(desk, "jobs", {}).values()):
+            desktop_jobs.append({"id": job.id, "kind": getattr(job, "kind", ""),
+                                 "state": job.state,
+                                 "threadId": getattr(job, "thread_id", ""),
+                                 "started": getattr(job, "started", 0),
+                                 "error": self._clip(getattr(job, "error", ""), 300)})
+            pending = getattr(job, "pending", None)
+            if pending:
+                desktop_approvals.append({
+                    "id": pending.get("id"), "toolName": pending.get("tool"),
+                    "summary": self._clip(pending.get("details"), 500),
+                    "source": "desktop"})
+        approvals = [{"id": aid, "toolName": p.get("toolName"),
+                      "summary": p.get("summary"), "taskId": p.get("taskId"),
+                      "expiresAt": p.get("expiresAt"), "source": "relay"}
+                     for aid, p in self.pending_approvals.items()]
+        mcp = []
+        for m in safe(lambda: db.all("mcp"), []) if db else []:
+            mcp.append({k: m.get(k) for k in ("id", "name", "transport", "enabled")}
+                       | {"has_token": bool(m.get("token"))})
+        skills = [{k: sk.get(k) for k in ("id", "name", "enabled", "version", "description")}
+                  for sk in (safe(lambda: db.all("skill"), []) if db else [])]
+        return {
+            "agents": agents,
+            "selectedAgentId": selected["id"] if selected else "",
+            "threads": threads[:100],
+            "bases": bases,
+            "flows": flows,
+            "models": models,
+            "channels": channels,
+            "desktopJobs": desktop_jobs,
+            "approvals": approvals + desktop_approvals,
+            "mcp": mcp,
+            "skills": skills,
+            "activeThreads": list(getattr(desk, "active_threads", [])),
+            "runningFlows": dict(getattr(desk, "running_flows", {})),
+        }
+
+    def _push_state(self, force=False):
+        if not self.sessions:
+            return
+        state = self._snapshot()
+        changed = {}
+        for section, value in state.items():
+            digest = hashlib.sha256(json.dumps(
+                value, ensure_ascii=False, sort_keys=True,
+                default=str).encode()).hexdigest()
+            if force or self._section_hashes.get(section) != digest:
+                changed[section] = value
+                self._section_hashes[section] = digest
+        if changed:
+            self.broadcast({"type": "state_update", "state": changed,
+                            "tasks": self._public_tasks()})
+
+    def _watch_state(self):
+        while not self.stopped.wait(3):
+            try:
+                self._push_state()
+            except Exception:
+                pass
 
     def _handle_rpc(self, session, message):
         kind = message.get("type")
         if kind == "sync":
-            session.seal({"type": "sync_snapshot", "tasks": [
-                {"id": t["id"], "title": t["title"], "status": t["status"],
-                 "log": t["log"][-20:]} for t in self.tasks.values()]})
+            state = self._snapshot()
+            self._section_hashes = {
+                k: hashlib.sha256(json.dumps(v, ensure_ascii=False,
+                    sort_keys=True, default=str).encode()).hexdigest()
+                for k, v in state.items()}
+            session.seal({"type": "sync_snapshot",
+                          "tasks": self._public_tasks(), "state": state})
         elif kind == "user_message":
             text = str(message.get("text", "")).strip()[:8000]
             if text:
@@ -727,11 +959,89 @@ class RelayChannel:
             if pending:
                 pending["decision"] = message.get("decision") == "approved"
                 pending["event"].set()
+            else:  # 桌面端任务的审批（Job.pending）
+                for job in list(getattr(self.desk, "jobs", {}).values()):
+                    try:
+                        job.respond(message.get("id"),
+                                    message.get("decision") == "approved")
+                        break
+                    except Exception:
+                        continue
+            self._push_state()
+        elif kind == "select_agent":
+            agent_id = str(message.get("agentId", ""))
+            if any(a["id"] == agent_id for a in self.desk.db.all("agent")):
+                self.selected_agent_id = agent_id
+                self.agent_ref = agent_id
+            self._push_state(force=True)
+        elif kind == "stop_task":
+            task = self.tasks.get(str(message.get("taskId", "")))
+            job = task.get("job") if task else None
+            if job is not None:
+                job.cancel()
+                task["log"].append("手机请求停止任务…")
+                self._push_task(task)
+            else:
+                for desk_job in list(getattr(self.desk, "jobs", {}).values()):
+                    if desk_job.id == message.get("taskId"):
+                        desk_job.cancel()
+                        break
+            self._push_state()
+        elif kind == "get_thread":
+            thread_id = str(message.get("threadId", ""))
+            messages = []
+            try:
+                for m in self.desk.db.messages(thread_id, 200):
+                    messages.append({
+                        "role": m.get("role"), "text": self._clip(m.get("text"), 8000),
+                        "at": m.get("at"), "status": m.get("status", "done"),
+                        "error": self._clip(m.get("error"), 500),
+                        "sources": [{"title": self._clip(src.get("title"), 200)}
+                                    for src in (m.get("sources") or [])[:10]
+                                    if isinstance(src, dict)]})
+            except Exception as exc:
+                messages = [{"role": "system", "text": "读取失败：" + str(exc)[:200]}]
+            session.seal({"type": "thread_messages", "threadId": thread_id,
+                          "messages": messages})
+        elif kind == "get_flow_runs":
+            flow_id = str(message.get("flowId", ""))
+            runs = []
+            try:
+                runs = self.desk.db.runs(flow_id)
+            except Exception:
+                pass
+            session.seal({"type": "flow_runs", "flowId": flow_id, "runs": runs})
+        elif kind == "get_run_detail":
+            detail = {}
+            try:
+                run = self.desk.db.get("run", str(message.get("runId", "")))
+                detail = {k: run.get(k) for k in
+                          ("id", "name", "status", "question", "started",
+                           "ended", "channel")}
+                detail["result"] = self._clip(run.get("result"), 8000)
+                detail["error"] = self._clip(run.get("error"), 1000)
+                detail["events"] = [[k, self._clip(v, 500)]
+                                    for k, v in (run.get("events") or [])[-50:]]
+            except Exception as exc:
+                detail = {"error": str(exc)[:200]}
+            session.seal({"type": "run_detail", "run": detail})
+        elif kind == "get_kb_docs":
+            kb_id = str(message.get("kbId", ""))
+            docs = []
+            try:
+                docs = [{k: d.get(k) for k in d if k not in ("text",)}
+                        for d in self.desk.kb.documents(kb_id)]
+            except Exception:
+                pass
+            session.seal({"type": "kb_docs", "kbId": kb_id, "docs": docs})
 
     def request_approval(self, task, tool_name, details):
         """Job.approve 桥：推到手机等决策，超时/无手机在线默认拒绝。"""
         approval_id = "appr-" + secrets.token_hex(8)
-        pending = {"event": threading.Event(), "decision": False}
+        pending = {"event": threading.Event(), "decision": False,
+                   "toolName": str(tool_name), "summary": str(details)[:500],
+                   "taskId": task["id"],
+                   "expiresAt": int(time.time() * 1000) + APPROVAL_TIMEOUT * 1000}
         with self.lock:
             self.pending_approvals[approval_id] = pending
         task["status"] = "waiting_approval"
@@ -740,7 +1050,8 @@ class RelayChannel:
             "type": "approval_request", "id": approval_id,
             "taskId": task["id"], "toolName": str(tool_name),
             "risk": "high", "summary": str(details)[:500],
-            "expiresAt": int(time.time() * 1000) + APPROVAL_TIMEOUT * 1000})
+            "expiresAt": pending["expiresAt"]})
+        self._push_state()
         approved = pending["event"].wait(APPROVAL_TIMEOUT) and pending["decision"]
         with self.lock:
             self.pending_approvals.pop(approval_id, None)
@@ -761,29 +1072,40 @@ class RelayChannel:
         with self.lock:
             self.task_seq += 1
             task = {"id": f"task-{self.task_seq}", "title": text[:60],
-                    "status": "running", "log": ["已收到指令，智枢处理中…"]}
+                    "status": "running", "log": ["已收到指令，智枢处理中…"],
+                    "started": int(time.time() * 1000), "job": None,
+                    "agent_id": "", "agent_name": ""}
             self.tasks[task["id"]] = task
         self._push_task(task)
         try:
             agent = self._resolve_agent()
             if not agent:
                 raise ValueError("智枢里还没有可用的 Agent")
+            task["agent_id"], task["agent_name"] = agent["id"], agent["name"]
             job = self.job_factory(self, task)
+            task["job"] = job
+            self._push_task(task)
+            self._push_state()
             result = self.desk.chat(
                 {"agent_id": agent["id"], "question": text},
                 job, sender=f"relay:{device_id}")
             answer = str(result.get("answer", "")).strip() or "（无文字回复）"
+            self._flush_delta(task)
             task["status"] = "done"
+            task["result"] = answer[:8000]
             task["log"].append(answer[:500])
             self._push_task(task)
             self.broadcast({"type": "assistant_message",
                             "taskId": task["id"], "text": answer})
         except Exception as exc:
+            self._flush_delta(task)
             task["status"] = "done"
             task["log"].append("执行失败：" + str(exc)[:300])
             self._push_task(task)
             self.broadcast({"type": "assistant_message", "taskId": task["id"],
                             "text": "执行失败：" + str(exc)[:300]})
+        finally:
+            self._push_state()
 
 
 def maybe_start(desk, job_factory, log=print):

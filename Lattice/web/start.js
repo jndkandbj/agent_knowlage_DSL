@@ -37,6 +37,7 @@ async function handleAction(b){
   case 'copy-name':return copyText(lookup(S.agents,id)?.name||'');
   case 'copy-path':return copyText(S.data_dir);
   case 'tasks':return showTasks();
+  case 'remote-refresh':return showRemote();
   case 'task-budget':return editTaskBudget();
   case 'file-changes':return showFileChanges();
   case 'retry-chat':return retryChat(id);
@@ -103,7 +104,17 @@ document.addEventListener('keydown',e=>{
  if(k==='k'){e.preventDefault();if(!busy)findThread().catch(e=>toast(e.message))}
 });
 (async()=>{
- try{await refresh();if(!await recoverTask())await navigate('chat');document.body.dataset.ready='true'}
- catch(e){main.innerHTML=empty('CircleAlert','启动失败',e.message)}
+ try{
+  await refresh();
+  if(!await recoverTask())await navigate('chat');
+  document.body.dataset.ready='true';
+  // 首次使用且模型未配置时引导配置；可跳过先用本地摘录演示，本次会话不再打扰
+  openSetupWizard(false).catch(()=>{});
+ }
+ catch(e){
+  const msg=friendlyError(e).message;
+  main.innerHTML=empty('CircleAlert','智枢没能启动',msg,
+   '<button type="button" class="btn primary" onclick="location.reload()">刷新重试</button>');
+ }
 })();
 }
