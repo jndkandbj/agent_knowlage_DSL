@@ -78,7 +78,8 @@ def _post(config, body, content_type="application/json"):
     # Supplying the default port explicitly avoids interpreting the last IPv6
     # component as a port when the URL only contains a bracketed address.
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    connection = transport(parts.hostname, port, timeout=30 if config["type"] == "rerank" else 120)
+    # Free-tier rerankers can queue for ~60s; keep the same ceiling as other services.
+    connection = transport(parts.hostname, port, timeout=120)
     try:
         connection.request("POST", path, body, headers)
         with connection.getresponse() as response:

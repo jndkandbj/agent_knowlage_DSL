@@ -1,4 +1,5 @@
 'use strict';
+const uid=()=>crypto.randomUUID?crypto.randomUUID():'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return(c=='x'?r:(r&0x3|0x8)).toString(16)});
 const $=(s,el=document)=>el.querySelector(s), $$=(s,el=document)=>[...el.querySelectorAll(s)];
 const main=$('#main'), rail=$('#rail');
 const filePreview=location.protocol==='file:';
@@ -59,7 +60,7 @@ function drawRail(){
  <nav>${nav.map(item).join('')}${compact?tasks:''}</nav>
  <div class="historyHead">最近对话${ib('search-threads','Search','查找对话')}</div>
  <div class="history">${S.threads.map(t=>`<div class="hitem ${t.id===current&&view==='chat'?'current':''}"><button class="open elide" data-act="thread" data-id="${t.id}" title="${esc(t.agent_name+' · '+t.title)}">${esc(t.title)}</button>${ib('del-thread','Trash2','删除对话',t.id,'danger')}</div>`).join('')||'<div class="hist-empty">对话会保存在本机</div>'}</div>
- <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.7</small></div></div>`
+ <div class="railfoot">${item(['models','Settings2','设置'])}<div class="navbtn" title="资料保存在当前 Windows 账户">${ico('HardDrive',17)}<span>本地工作区</span><small>v0.8</small></div></div>`
 }
 function dialog({title,html,ok='保存',save,width=550,setup,style='primary',cancel='取消'}){
  return new Promise(resolve=>{
@@ -110,11 +111,11 @@ function agentModes(a){return availableModes(a.kb_ids).filter(m=>a.modes.include
 function showAgents(){
  page('Agent 管理','为每个助手指定模型、知识库和可用工具。',btn('new-agent','Plus','新建 Agent','primary'),
  `<div class="cards">${S.agents.map(a=>`<article class="card">
- <div class="agentline">${avatar(a)}<div class="grow"><h3 class="elide">${esc(a.name)}</h3><div class="subline elide">${esc(modelBy(a.model_id).name)}</div></div>${ib('edit-agent','Pencil','编辑 Agent',a.id)}</div>
+ <div class="agentline">${avatar(a)}<div class="grow"><h3 class="elide">${esc(a.name)}${a.system?' · 系统':''}</h3><div class="subline elide">${esc(modelBy(a.model_id).name)}${a.system?(a.local_mode?' · 本地模式（未配置在线模型，不派活）':' · 系统默认 · 可临时派子智能体'):''}</div></div>${a.system?'':ib('edit-agent','Pencil','编辑 Agent',a.id)}</div>
  <p class="desc">${esc(a.prompt||'通用助手')}</p>
  <div class="tags">${a.kb_ids.map(k=>tag('BookOpen',lookup(S.bases,k)?.name,'mint')).join('')||tag('BookOpen','未绑定知识库')}</div>
- <div class="tags">${a.kb_ids.length?agentModes(a).map(m=>tag('',modeNames[m])).join('')||tag('CircleAlert','请重新选择检索方式'):''}${(a.mcp_ids?.length||0)+(a.mcp?.length||0)?tag('Cable',(a.mcp_ids?.length||0)+(a.mcp?.length||0)+' 个 MCP'):''}${a.skill_ids?.length?tag('BookOpenText',a.skill_ids.length+' 个 Skill'):''}${a.child_agent_ids?.length?tag('Bot',a.child_agent_ids.length+' 个子 Agent'):''}${a.flow_ids?.length?tag('Workflow',a.flow_ids.length+' 个工作流'):''}${a.tools.length?tag('Wrench',a.tools.length+' 项项目工具'):''}</div>
- <div class="cardActions">${btn('ask-agent','MessageSquareText','开始对话','tiny',a.id)}${ib('bind-agent','MessagesSquare','绑定消息渠道',a.id)}<span class="spacer"></span>${ib('copy-name','Copy','复制 Agent 名称',a.id)}${ib('del-agent','Trash2','删除 Agent',a.id,'danger')}</div></article>`).join('')}</div>
+ <div class="tags">${a.kb_ids.length?agentModes(a).map(m=>tag('',modeNames[m])).join('')||tag('CircleAlert','请重新选择检索方式'):''}${(a.mcp_ids?.length||0)+(a.mcp?.length||0)?tag('Cable',(a.mcp_ids?.length||0)+(a.mcp?.length||0)+' 个 MCP'):''}${a.skill_ids?.length?tag('BookOpenText',a.skill_ids.length+' 个 Skill'):''}${a.system?tag('Bot',a.local_mode?'本地模式不派活':'可临时派子智能体'):a.child_agent_ids?.length?tag('Bot',a.child_agent_ids.length+' 个子 Agent'):''}${a.flow_ids?.length?tag('Workflow',a.flow_ids.length+' 个工作流'):''}${a.tools.length?tag('Wrench',a.tools.length+' 项项目工具'):''}</div>
+ <div class="cardActions">${btn('ask-agent','MessageSquareText','开始对话','tiny',a.id)}${a.system?'':ib('bind-agent','MessagesSquare','绑定消息渠道',a.id)}<span class="spacer"></span>${ib('copy-name','Copy','复制 Agent 名称',a.id)}${a.system?'':ib('del-agent','Trash2','删除 Agent',a.id,'danger')}</div></article>`).join('')}</div>
  ${S.agents.length?'':empty('Bot','还没有 Agent','先创建一个助手，再绑定你的知识库。')}`)
 }
 async function createAgent(kb='',agent=null,bindMcp=''){
@@ -144,7 +145,7 @@ async function createAgent(kb='',agent=null,bindMcp=''){
  <div class="row">MCP 服务</div>
  <div id="mcpChoices">${mcpChoices(a.mcp_ids||[])}</div>
  ${a.mcp?.length?`<div class="notice">此 Agent 还保留旧版私有 MCP 配置（${esc(a.mcp.map(s=>s.name).join('、'))}）。新服务请先在设置中添加，再回到这里勾选。勾选下方选项会移除旧配置。</div><label class="caption"><input type="checkbox" name="clear_legacy_mcp"> 移除旧版私有 MCP 配置</label>`:''}</div>
- <div class="field">子 Agent${(()=>{const list=S.agents.filter(x=>x.id!==a.id);return list.length?checks(Object.fromEntries(list.map(x=>[x.id,x.name])),'child_agent_ids',a.child_agent_ids||[]):'<small>还没有其他 Agent。</small>'})()}<small>子 Agent 使用各自的模型、知识库和资源配置。系统会阻止绑定循环。</small></div>
+ <div class="field">子 Agent${(()=>{const list=S.agents.filter(x=>x.id!==a.id&&!x.system);return list.length?checks(Object.fromEntries(list.map(x=>[x.id,x.name])),'child_agent_ids',a.child_agent_ids||[]):'<small>还没有其他 Agent。</small>'})()}<small>子 Agent 使用各自的模型、知识库和资源配置。系统会阻止绑定循环。</small></div>
  <div class="field">工作流${(()=>{const list=S.flows.filter(x=>!x.archived);return list.length?checks(Object.fromEntries(list.map(x=>[x.id,x.name])),'flow_ids',a.flow_ids||[]):'<small>还没有可绑定的工作流。</small>'})()}<small>被绑定的工作流可由 Agent 按需调用，运行前会显示确认。</small></div></div>`,
  setup:el=>{
   const follow=$('[name=follow_modes]',el),manual=new Set(a.modes);
@@ -227,7 +228,7 @@ async function runJob(action,payload,receive=()=>{},existing=null){
  try{
   if(existing)busy=existing;
   else{
-   const request_id=payload.request_id||crypto.randomUUID();
+   const request_id=payload.request_id||uid();
    savedTask({action,request_id});
    busy=await api(action,{...payload,request_id});
   }

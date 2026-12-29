@@ -36,7 +36,7 @@ class RecordedJob:
                 self.record['partial'] = (self.record['partial'] + data)[:200000]
             elif kind == 'sources':
                 self.record['sources'] = data
-            elif kind in ('tool', 'usage', 'context', 'mcp', 'warning', 'budget', 'file_change'):
+            elif kind in ('tool', 'usage', 'context', 'mcp', 'warning', 'budget', 'file_change', 'delegation_start', 'delegation_end'):
                 if len(self.record['events']) < 2000:
                     self.record['events'].append([kind, data])
             if kind != 'delta' or time.monotonic() - self.last_save > 1:

@@ -232,9 +232,19 @@ def _serve(proc, script, question, ask, emit, stop, check):
             steps += 1
             if steps > _MAX_STEPS:
                 raise RuntimeError("本次工作流已达 100 步调用上限")
+            emit("step_start", {"index": steps, "agent": agent, "status": "running",
+                                "input_summary": prompt[:500], "input": prompt})
+            started = time.monotonic()
             response = _invoke(ask, agent, prompt, stop, check)
             check()
             output = response.get("output") if "output" in response else "调用失败 · " + response["error"]
+            failed = "error" in response
+            emit("step_end", {"index": steps, "agent": agent,
+                              "status": "error" if failed else "done",
+                              "input_summary": prompt[:500], "input": prompt,
+                              "output_summary": output[:500], "output": output,
+                              "error": response.get("error", "") if failed else "",
+                              "elapsed_ms": int((time.monotonic() - started) * 1000)})
             emit("step", {"agent": agent, "input": prompt, "output": output})
             send(response)
             continue

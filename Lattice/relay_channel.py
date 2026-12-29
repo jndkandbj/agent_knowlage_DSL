@@ -637,7 +637,7 @@ class RelayChannel:
         self.ws = WebSocket(url)
         bridged = {}
         register = {"t": "register", "tokenHash": self.token_hash,
-                    "name": "lattice-pc", "ver": "0.7", "proto": 1, "resume": []}
+                    "name": "lattice-pc", "ver": "0.8", "proto": 1, "resume": []}
         key = self._registration_key()
         if key:
             register["key"] = key

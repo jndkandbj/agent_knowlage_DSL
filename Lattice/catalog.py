@@ -257,6 +257,10 @@ class Catalog:
             if not demo and m.get("has_key"):
                 configured, reason = True, "存在非演示模型且已配置密钥"
         if not configured:
+            missing_env = next((m for m in models if not m["demo"] and m.get("api_key_env")), None)
+            if missing_env:
+                reason = (f"已保存模型「{missing_env['name']}」（{missing_env['model']}），但服务器尚未注入"
+                          f"环境变量 {missing_env['api_key_env']}；注入并重启智枢后生效，当前只能离线演示")
             for m in models:
                 if m["id"] != "local" and m["provider"] == "local":
                     try:

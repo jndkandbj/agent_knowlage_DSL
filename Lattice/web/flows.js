@@ -275,16 +275,21 @@ async function showFlows(id=''){
  function drawRun(run){
   last=run;setTab('output');
   if(!run){out.innerHTML=empty('Play','准备就绪','输入问题，运行后在这里查看各个 Agent 的回答和最终结果。');return}
-  let steps='',refs=[],i=0,logs=[];
+  let steps='',refs=[],logs=[];const stepMap=new Map();
   for(const [kind,data] of run.events||[]){
    if(kind==='sources')refs=data;
    if(kind==='log')logs.push(data);
-   if(kind==='step'){
-    steps+=`<details class="flowStep"><summary><span class="stepNum">${++i}</span><b class="grow elide">${esc(data.agent)}</b>${ico('ChevronDown',15)}</summary>
-    <div class="stepBody"><h4>输入</h4><div class="plain">${esc(data.input)}</div><h4>输出</h4><div class="markdown">${md(data.output)}</div>${showRefs(refs)}</div></details>`;
-    refs=[]
-   }
+   if(kind==='step_start')stepMap.set(data.index,{...data,refs:[]});
+   if(kind==='step_end'){const prev=stepMap.get(data.index)||{};stepMap.set(data.index,{...prev,...data,refs});refs=[]}
+   if(kind==='step'&&![...stepMap.values()].some(x=>x.agent===data.agent&&x.output===data.output)){
+    const idx=stepMap.size+1;stepMap.set(idx,{index:idx,agent:data.agent,input:data.input,output:data.output,status:'done',refs});refs=[]}
   }
+  const planned=run.planned_steps||[];
+  const ordered=[...stepMap.values()].sort((a,b)=>a.index-b.index);
+  steps=ordered.map(data=>`<details class="flowStep" ${data.status==='error'?'style="border-color:#c0392b"':''}><summary><span class="stepNum">${data.index}</span><b class="grow elide">${esc(data.agent)}</b><span class="hint">${data.status==='error'?'失败':data.status==='running'?'运行中':'完成'}${data.elapsed_ms!=null?' · '+(data.elapsed_ms/1000).toFixed(1)+'s':''}</span>${ico('ChevronDown',15)}</summary>
+    <div class="stepBody"><h4>输入</h4><div class="plain">${esc(data.input_summary||data.input||'')}</div><h4>输出</h4><div class="markdown">${md(data.output_summary||data.output||'')}</div>${data.error?`<div class="error-line">${esc(data.error)}</div>`:''}${showRefs(data.refs||[])}</div></details>`).join('');
+  if(planned.length&&ordered.length<planned.length&&(run.status==='error'||run.status==='cancelled'))
+   steps+=planned.slice(ordered.length).map((name,j)=>`<div class="flowStep" style="opacity:.55"><span class="stepNum">${ordered.length+j+1}</span> <b>${esc(name)}</b> <span class="hint">未执行</span></div>`).join('');
   const canResume=run.id&&!run.channel&&run.recovery?.eligible&&['error','cancelled','interrupted'].includes(run.status);
   const checkpoints=run.checkpoints||[],states={done:'已完成',pending:'执行结果待核对',uncertain:'执行结果待核对'};
   out.innerHTML=`${run.started?`<details class="runIn"><summary>${flowRunMeta(run)} · 本次输入与脚本</summary><div class="plain">${esc(run.question||'无输入')}</div><pre class="scriptPreview">${esc(run.script)}</pre></details>`:''}
@@ -292,6 +297,7 @@ async function showFlows(id=''){
    ${run.recovery?`<p class="caption">${esc(run.recovery.reason)}</p>`:''}
    ${checkpoints.length?`<details class="runIn" open><summary>步骤检查点 · ${checkpoints.filter(s=>s.status==='done').length}/${checkpoints.length} 已完成</summary>${checkpoints.map((s,i)=>`<div class="logline">${i+1} · ${esc(s.agent)} · ${esc(states[s.status]||s.status)}${s.reused?' · 已复用':''}</div>`).join('')}</details>`:''}
    ${canResume?`<div class="notice">续跑将复用已完成步骤的输出。${btn('resume-flow','Play','检查并续跑','tiny')}</div>`:''}
+   ${run.mode?`<p class="caption">模式：${run.mode==='model'?'真实模型':'离线确定性'}${run.case_id?' · 案例 '+esc(run.case_id):''}${run.selected_supplier?' · 选中 '+esc(run.selected_supplier)+' · 总额 '+run.total+' 元':''}</p>`:''}
    ${run.elapsed_ms!=null?`<p class="caption">耗时 ${(run.elapsed_ms/1000).toFixed(2)} 秒</p>`:''}
    ${runUsageMarkup(run.events||[])}
    ${steps?`<div class="flowSteps">${steps}</div>`:''}
@@ -340,7 +346,7 @@ async function showFlows(id=''){
    const value=await runJob('run_flow',{id:flow.id,script:flow.script,question:flow.question,confirmed:true,
     ...(previous?{resume_id:previous.id,retry_uncertain:confirmed.retry_uncertain}:{})},(k,v)=>{
     if(k==='flow_run'){rec.id=v.id;return}
-    if(!['step','sources','log','tool','usage','mcp','context','warning'].includes(k))return;
+    if(!['step','step_start','step_end','sources','log','tool','usage','mcp','context','warning'].includes(k))return;
     rec.events.push([k,v]);
     if(!raf)raf=requestAnimationFrame(()=>{raf=0;drawRun(rec)})
    });
@@ -394,5 +400,6 @@ result = ask("验收专员", f"请核对以下资料：\\n{draft}")</pre><p>可�
   if(!fn||busy||saving)return;
   try{await fn(b)}catch(err){toast(err.message)}
  });
- drawRun(null)
+ drawRun(null);
+ if(window.scPendingRunId){const rid=window.scPendingRunId;window.scPendingRunId='';api('run_detail',{id:rid}).then(rec=>{if(out.isConnected)drawRun(rec)}).catch(()=>{})}
 }

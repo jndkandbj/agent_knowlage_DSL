@@ -70,7 +70,8 @@ class CatalogTest(unittest.TestCase):
                 self.desk.call("save_model", dict(draft(kind), id=ident, type="chat"))
         with self.assertRaises(ValueError):
             self.save("unknown")
-        self.assertEqual(self.state()["agents"][0]["model_id"], cid)
+        saved = next(a for a in self.state()["agents"] if a["id"] == agent["id"])
+        self.assertEqual(saved["model_id"], cid)
 
     def test_active_selection_survives_restart_and_protects_models(self):
         embedding = self.save("embedding")

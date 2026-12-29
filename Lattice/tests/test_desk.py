@@ -140,7 +140,7 @@ class DesktopIntegration(unittest.TestCase):
                 tools=[], mcp=[], mcp_ids=[], skill_ids=[], child_agent_ids=[child["id"]],
                 flow_ids=[flow["id"]]))
 
-        with fake_model(action(("ask_agent", {"agent": child["id"], "prompt": "核对"})),
+        with fake_model(action(("ask_sub_agent_1", {"input": "核对"})),
                         action(("read_skill", {"name": "review"})), final("子 Agent 已完成"),
                         action(("run_workflow", {"workflow": flow["id"], "question": "hello"})),
                         final("父 Agent 已完成")) as (runtime_cfg, records):

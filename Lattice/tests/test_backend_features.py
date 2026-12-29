@@ -71,6 +71,11 @@ class DeskFeaturesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.desk.call("save_model", dict(name="m", provider="openai", type="chat",
                                model="x", url="https://example.com/v1", api_key="plain"))
+            self.desk.call("save_model", dict(name="m2", provider="openai", type="chat",
+                           model="deepseek-chat", url="https://api.deepseek.com/v1", api_key_env="TEST_LATTICE_KEY_MISSING"))
+            st = self.desk.call("setup_status", {})
+            self.assertIn("TEST_LATTICE_KEY_MISSING", st["reason"])
+            self.assertIn("只能离线演示", st["reason"])
             os.environ["TEST_LATTICE_KEY"] = "env-secret"
             try:
                 self.desk.call("save_model", dict(name="m", provider="openai", type="chat",
@@ -78,8 +83,20 @@ class DeskFeaturesTest(unittest.TestCase):
                 st = self.desk.call("setup_status", {})
                 self.assertFalse(st["needs_setup"])
                 self.assertNotIn("env-secret", str(st))
+                self.desk.call("case_seed", {})
+                orch = self.desk.db.get("agent", "demo-procurement-orchestrator")
+                self.assertNotEqual(orch["model_id"], "local")
             finally:
                 del os.environ["TEST_LATTICE_KEY"]
+
+    def test_demo_agent_binds_both_knowledge_bases(self):
+        self.desk.call("demo_seed", {})
+        self.desk.call("case_seed", {})
+        agent = self.desk.db.get("agent", "demo-agent")
+        names = {b["id"]: b["name"] for b in self.desk.kb.list_bases()}
+        bound = {names[k] for k in agent["kb_ids"]}
+        self.assertIn("演示 · 企业知识库", bound)
+        self.assertIn("案例 · 华桥制造采购", bound)
 
     def test_replay_pagination_redact_retention(self):
         self.desk.call("demo_seed", {})

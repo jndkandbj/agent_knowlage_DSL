@@ -39,7 +39,7 @@ function renderMessages(a,newAnswer){
 }
 function pickAgent(){
  const draft=$('#question')?.value||'';
- const options=S.agents.map(a=>`<button type="button" class="agentOption" data-choose="${a.id}">${avatar(a)}<span class="grow"><strong>${esc(a.name)}</strong>
+ const options=S.agents.map(a=>`<button type="button" class="agentOption" data-choose="${a.id}">${avatar(a)}<span class="grow"><strong>${esc(a.name)}${a.system?' · 系统':''}</strong>
  <span class="subline elide">${esc(modelBy(a.model_id).name)} · ${esc(a.kb_ids.map(k=>lookup(S.bases,k)?.name).join('、')||'无知识库')}</span></span>${a.id===chosen?ico('Check'):''}</button>`).join('');
  dialog({title:'选择 Agent',html:`<div class="agentOptions">${options}</div>`,ok:'新建 Agent',setup:el=>{
   $$('[data-choose]',el).forEach(b=>b.onclick=async()=>{
@@ -71,10 +71,10 @@ async function showChat(newAnswer=false){
  const names=agent.kb_ids.map(k=>lookup(S.bases,k)?.name);
  const demo=names.includes('星桥 · 项目手册（示例）');
  const newTitle=agent.kb_ids.length?'想了解资料里的什么内容？':'今天想完成什么任务？';
- const suggestions=demo?['星桥项目何时开始内测？','检索服务的验收标准是什么？','星桥项目依赖哪些服务？']:[];
+ const suggestions=agent.system?(agent.example_questions||[]):demo?['星桥项目何时开始内测？','检索服务的验收标准是什么？','星桥项目依赖哪些服务？']:[];
  const knowledge=agent.kb_ids.map((k,i)=>`<button class="binding" data-act="kb-open" data-id="${k}">${ico('BookOpen',15)} <span class="elide">${esc(names[i])}</span>${ico('ArrowUpRight',13)}</button>`).join('');
  main.innerHTML=`<header class="top chat-top"><button class="agentSwitch" data-act="pick-agent">${avatar(agent,true)}<b class="elide">${esc(agent.name)}</b>${ico('ChevronDown',15)}</button>
- <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="chat-actions">${ib('tasks','Activity','任务')}${ib('task-budget','SlidersHorizontal','任务总预算')}${project?ib('file-changes','History','文件修改记录'):''}${ib('chat-preferences','BookOpenText','个人偏好')}${t?ib('chat-context','FileText','对话摘要')+ib('chat-runs','History','运行记录',t.id):''}${a?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</div></header>
+ <span class="trail elide">${esc(t?.title||'新对话')}</span><div class="chat-actions">${ib('tasks','Activity','任务')}${ib('task-budget','SlidersHorizontal','任务总预算')}${project?ib('file-changes','History','文件修改记录'):''}${ib('chat-preferences','BookOpenText','个人偏好')}${t?ib('chat-context','FileText','对话摘要')+ib('chat-runs','History','运行记录',t.id):''}${a&&!a.system?ib('edit-agent','SlidersHorizontal','编辑当前 Agent',a.id):''}${ib('new-chat','SquarePen','新建对话')}</div></header>
  <div class="chat-body ${t?'':'fresh'}"><div class="chat-scroll"><div id="chatLog" class="chat-width"></div></div>
  ${t?'':`<section class="welcome chat-width"><div class="welcomeIcon">${ico(agent.kb_ids.length?'BookOpenText':'Sparkles',32)}</div>
  <h1>${newTitle}</h1>
@@ -181,6 +181,8 @@ async function showChat(newAnswer=false){
     if(kind==='context')$('#progress').textContent=v.status==='summarizing'?'正在压缩较早对话…':`历史 ${v.history_messages} 条${v.has_summary?' · 含摘要':''}`;
     if(kind==='mcp')$('#progress').textContent='MCP · '+({connecting:'连接中…',connected:'已连接',closed:'已关闭',error:'连接异常',cleanup_error:'关闭连接超时'}[v.status]||v.status);
     if(kind==='tool')$('#toolsLog').insertAdjacentHTML('beforeend',toolLine(v));
+    if(kind==='delegation_start')$('#toolsLog').insertAdjacentHTML('beforeend',`<div class="logline">派活 → 临时子智能体「${esc(v.task_name||v.child_name||'子任务')}」：${esc(String(v.prompt||'').slice(0,80))}</div>`);
+    if(kind==='delegation_end')$('#toolsLog').insertAdjacentHTML('beforeend',`<div class="logline">临时子智能体「${esc(v.task_name||v.child_name||'子任务')}」 ${v.status==='done'?'完成':'未完成（'+esc(v.status||'')+'）'}${v.elapsed_ms?' · '+(v.elapsed_ms/1000).toFixed(1)+' 秒':''}</div>`);
     if(kind==='sources'&&v.length)$('#citations').innerHTML=showRefs(v);
     if(stick)area.scrollTop=area.scrollHeight
    });
@@ -247,7 +249,7 @@ async function showFileChanges(){
 }
 async function retryChat(run_id){
  if(!await confirmBox('重试原提问','将连同原附件重新调用模型。请先核对上次已完成的文件、命令和外部操作，避免重复执行。'))return;
- const request_id=crypto.randomUUID();savedTask({action:'chat',request_id});
+ const request_id=uid();savedTask({action:'chat',request_id});
  try{const task=await api('chat',{thread_id:current,agent_id:chosen,project,retry_run_id:run_id,question:'',request_id});savedTask({id:task.id,action:'chat'});await recoverTask({...task,kind:'chat',thread_id:current})}
  catch(e){toast(e.message)}
 }

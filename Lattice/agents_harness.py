@@ -14,6 +14,7 @@ import queue
 import tempfile
 import threading
 import time
+import uuid
 from typing import Any
 from conversation import request_cost
 from provider_usage import ReportedUsage
@@ -290,6 +291,353 @@ class LatticeModel(Model):
             await asyncio.shield(task)
 
 
+def _last_user_text(input_value):
+    if isinstance(input_value, str):
+        return input_value
+    for raw in reversed(list(input_value or [])):
+        item = _plain(raw)
+        if isinstance(item, dict) and item.get("role") == "user":
+            content = item.get("content", "")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return "".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+    return ""
+
+
+class DelegationModel(Model):
+    """子 Agent 的 SDK Model 适配：把子任务交给 Desk 的 ask_child 执行。
+
+    子 Agent 以 Agent.as_tool() 挂在主 Agent 上（不用 handoffs，主 Agent
+    全程负责汇总）。子 Agent 本身不带 child 工具（深度一层），只回
+    结构化结果；异常转结构化失败 JSON，不向上抛崩主任务。
+    """
+
+    def __init__(self, child_id, name, ask_child, *, emit, budget=None,
+                 timeout=120, record=None, parent_run_id=""):
+        self.child_id, self.name, self.ask_child = child_id, name, ask_child
+        self.emit, self.budget, self.timeout = emit, budget, timeout
+        self.record, self.parent_run_id = record, parent_run_id
+        self._n = 0
+
+    def _execute(self, prompt):
+        delegation_id = "dlg-" + uuid.uuid4().hex[:12]
+        started = int(time.time() * 1000)
+        info = dict(delegation_id=delegation_id, parent_run_id=self.parent_run_id,
+                    child_agent_id=self.child_id, child_name=self.name,
+                    prompt=str(prompt)[:2000], started=started, status="running")
+        self.emit("delegation_start", dict(info))
+        if self.record:
+            try:
+                self.record(dict(info))
+            except Exception:
+                pass
+        if self.budget:
+            self.budget.tool()
+        result, status = {}, "done"
+        box = {}
+
+        def work():
+            try:
+                box["value"] = self.ask_child(self.child_id, prompt)
+            except BaseException as exc:  # 子任务失败转结构化失败
+                box["error"] = exc
+
+        worker = threading.Thread(target=work, daemon=True, name="lattice-subagent")
+        worker.start()
+        worker.join(self.timeout)
+        if worker.is_alive():
+            status = "timeout"
+            result = dict(ok=False, child=self.name, error=f"子任务超时（>{self.timeout}s）")
+        elif "error" in box:
+            status = "error"
+            result = dict(ok=False, child=self.name,
+                          error=str(box["error"])[:500] or type(box["error"]).__name__)
+        else:
+            value = box.get("value", "")
+            result = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        ended = int(time.time() * 1000)
+        info.update(status=status, ended=ended, elapsed_ms=ended - started,
+                    result_preview=str(result)[:1000])
+        self.emit("delegation_end", dict(info))
+        if self.record:
+            try:
+                self.record(dict(info))
+            except Exception:
+                pass
+        return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+
+    async def get_response(self, system_instructions, input, model_settings, tools,
+                           output_schema, handoffs, tracing, *, previous_response_id,
+                           conversation_id, prompt):
+        self._n += 1
+        text = await asyncio.to_thread(self._execute, _last_user_text(input))
+        return ModelResponse(
+            output=[ResponseOutputMessage(
+                id=f"msg_sub_{self._n}",
+                content=[ResponseOutputText(annotations=[], text=text, type="output_text")],
+                role="assistant", status="completed", type="message")],
+            usage=Usage(requests=1), response_id=f"lattice_sub_{self._n}")
+
+    async def stream_response(self, system_instructions, input, model_settings, tools,
+                              output_schema, handoffs, tracing, *, previous_response_id,
+                              conversation_id, prompt):
+        response = await self.get_response(
+            system_instructions, input, model_settings, tools, output_schema,
+            handoffs, tracing, previous_response_id=previous_response_id,
+            conversation_id=conversation_id, prompt=prompt)
+        sequence = 0
+
+        def event(event_class, **fields):
+            nonlocal sequence
+            result = event_class(sequence_number=sequence, **fields)
+            sequence += 1
+            return result
+
+        item = response.output[0]
+        yield event(ResponseCreatedEvent, type="response.created",
+                    response=_response([], "subagent", response.response_id, "in_progress"))
+        yield event(ResponseOutputItemAddedEvent, type="response.output_item.added",
+                    output_index=0, item=item)
+        yield event(ResponseOutputItemDoneEvent, type="response.output_item.done",
+                    output_index=0, item=item)
+        yield event(ResponseCompletedEvent, type="response.completed",
+                    response=_response(response.output, "subagent", response.response_id))
+
+
+def sub_agent_tools(child_ids, ask_child, *, emit, budget=None, names=None,
+                    timeout=120, record=None, parent_run_id=""):
+    """按 child_agent_ids 构造子 Agent 并以 as_tool 包装；子不传 child 工具。"""
+    tools, schemas = [], {}
+    for index, child_id in enumerate(child_ids, 1):
+        name = (names or {}).get(child_id, child_id)
+        tool_name = f"ask_sub_agent_{index}"
+        child = Agent(
+            name=name,
+            instructions=("你是子 Agent，只完成主 Agent 派发的单一子任务，只回结构化 JSON；"
+                          "只读，不触发或通过任何审批，发现风险只标记转人工。"),
+            tools=[],  # 深度一层：子 Agent 不再派子 Agent
+            model=DelegationModel(child_id, name, ask_child, emit=emit, budget=budget,
+                                  timeout=timeout, record=record,
+                                  parent_run_id=parent_run_id))
+        tools.append(child.as_tool(
+            tool_name=tool_name,
+            tool_description=f"派发子任务给子 Agent「{name}」（id={child_id}），返回结构化 JSON 结果。"))
+        schemas[tool_name] = {
+            "name": tool_name,
+            "description": f"派发子任务给子 Agent「{name}」，只回结构化 JSON；冲突标记转人工，不投票。",
+            "parameters": {"type": "object",
+                           "properties": {"input": {"type": "string"}},
+                           "required": ["input"]}}
+    return tools, schemas
+
+
+SPAWN_SCHEMA = {
+    "name": "spawn_subagent",
+    "description": ("临时派一个子智能体完成单一具体任务（无固定岗位，按任务现派）。"
+                    "可并行多次调用拆分互不依赖的子任务；单轮最多 6 个。"
+                    "子智能体只读、不能再派活，返回本任务结果。"),
+    "parameters": {"type": "object",
+                   "properties": {
+                       "task_name": {"type": "string",
+                                     "description": "简短任务名，如「查审批门槛」"},
+                       "task": {"type": "string",
+                                "description": "任务说明：目标、范围、期望输出"}},
+                   "required": ["task_name", "task"]},
+}
+
+
+def spawn_subagent_tool(spawn, *, emit, budget=None, timeout=120,
+                        record=None, parent_run_id="", max_spawns=6,
+                        max_concurrent=3):
+    """Codex 式临时派活工具：上限/并发/超时/深度由代码强制。
+
+    spawn(task_name, task) -> str 执行子任务；异常与超时转结构化失败，
+    第 max_spawns+1 次调用被拒。delegation 事件带 task_name 与临时标识。
+    """
+    state = {"count": 0}
+    lock = threading.Lock()
+    semaphore = threading.Semaphore(max_concurrent)
+
+    def execute(task_name, task):
+        with lock:
+            state["count"] += 1
+            count = state["count"]
+        if count > max_spawns:
+            return json.dumps(
+                dict(ok=False, task_name=task_name,
+                     error=f"单轮最多派 {max_spawns} 个子智能体，本次被拒"),
+                ensure_ascii=False)
+        delegation_id = "dlg-" + uuid.uuid4().hex[:12]
+        started = int(time.time() * 1000)
+        info = dict(delegation_id=delegation_id, parent_run_id=parent_run_id,
+                    child_agent_id="system:subagent", child_name=task_name,
+                    task_name=task_name, temporary=True,
+                    prompt=str(task)[:2000], started=started, status="running")
+        emit("delegation_start", dict(info))
+        if record:
+            try:
+                record(dict(info))
+            except Exception:
+                pass
+        if budget:
+            budget.tool()
+        box = {}
+
+        def work():
+            with semaphore:
+                try:
+                    box["value"] = spawn(task_name, task)
+                except BaseException as exc:
+                    box["error"] = exc
+
+        worker = threading.Thread(target=work, daemon=True,
+                                  name="lattice-spawn-subagent")
+        worker.start()
+        worker.join(timeout)
+        if worker.is_alive():
+            status = "timeout"
+            result = dict(ok=False, task_name=task_name,
+                          error=f"子任务超时（>{timeout}s）")
+        elif "error" in box:
+            status = "error"
+            result = dict(ok=False, task_name=task_name,
+                          error=str(box["error"])[:500]
+                          or type(box["error"]).__name__)
+        else:
+            status = "done"
+            value = box.get("value", "")
+            result = value if isinstance(value, str) else json.dumps(
+                value, ensure_ascii=False)
+        ended = int(time.time() * 1000)
+        info.update(status=status, ended=ended,
+                    elapsed_ms=ended - started,
+                    result_preview=str(result)[:1000])
+        emit("delegation_end", dict(info))
+        if record:
+            try:
+                record(dict(info))
+            except Exception:
+                pass
+        return result if isinstance(result, str) else json.dumps(
+            result, ensure_ascii=False)
+
+    async def invoke(context, raw):
+        try:
+            args = json.loads(raw or "{}")
+        except Exception:
+            args = {}
+        task_name = str(args.get("task_name") or "子任务").strip()[:60] or "子任务"
+        task = str(args.get("task") or "")
+        return await asyncio.to_thread(execute, task_name, task)
+
+    tool = FunctionTool(
+        name="spawn_subagent", description=SPAWN_SCHEMA["description"],
+        params_json_schema=SPAWN_SCHEMA["parameters"],
+        on_invoke_tool=invoke, strict_json_schema=True)
+    return tool, SPAWN_SCHEMA, execute
+
+class _ScriptedMainModel(Model):
+    """离线编排主 Agent：按脚本并行派发子 Agent，再串行汇总。
+
+    stages: list[list[(tool_name, prompt)]]，每阶段内并行、阶段间串行；
+    最后一阶段后输出 summary_fn(全部子结果) 作为主 Agent 汇总。
+    """
+
+    def __init__(self, stages, summary_fn):
+        self.stages, self.summary_fn = stages, summary_fn
+        self.stage = 0
+        self.outputs = []
+        self._seen_outputs = set()
+        self._n = 0
+
+    async def get_response(self, system_instructions, input, model_settings, tools,
+                           output_schema, handoffs, tracing, *, previous_response_id,
+                           conversation_id, prompt):
+        self._n += 1
+        if isinstance(input, list):
+            for raw in input:
+                item = _plain(raw)
+                if isinstance(item, dict) and item.get("type") == "function_call_output":
+                    cid = item.get("call_id") or item.get("id")
+                    if cid not in self._seen_outputs:
+                        self._seen_outputs.add(cid)
+                        self.outputs.append(str(item.get("output", "")))
+        if self.stage < len(self.stages):
+            calls = []
+            for index, (tool_name, prompt_text) in enumerate(self.stages[self.stage]):
+                calls.append(ResponseFunctionToolCall(
+                    arguments=json.dumps({"input": prompt_text}, ensure_ascii=False),
+                    call_id=f"call_{self.stage}_{index}", name=tool_name,
+                    type="function_call", status="completed"))
+            self.stage += 1
+            return ModelResponse(output=calls, usage=Usage(requests=1),
+                                 response_id=f"orch_{self._n}")
+        text = self.summary_fn(list(self.outputs))
+        return ModelResponse(
+            output=[ResponseOutputMessage(
+                id=f"msg_orch_{self._n}",
+                content=[ResponseOutputText(annotations=[], text=text, type="output_text")],
+                role="assistant", status="completed", type="message")],
+            usage=Usage(requests=1), response_id=f"orch_{self._n}")
+
+    async def stream_response(self, system_instructions, input, model_settings, tools,
+                              output_schema, handoffs, tracing, *, previous_response_id,
+                              conversation_id, prompt):
+        response = await self.get_response(
+            system_instructions, input, model_settings, tools, output_schema,
+            handoffs, tracing, previous_response_id=previous_response_id,
+            conversation_id=conversation_id, prompt=prompt)
+        sequence = 0
+
+        def event(event_class, **fields):
+            nonlocal sequence
+            result = event_class(sequence_number=sequence, **fields)
+            sequence += 1
+            return result
+
+        yield event(ResponseCreatedEvent, type="response.created",
+                    response=_response([], "orchestrator", response.response_id, "in_progress"))
+        for index, item in enumerate(response.output):
+            yield event(ResponseOutputItemAddedEvent, type="response.output_item.added",
+                        output_index=index, item=item)
+            yield event(ResponseOutputItemDoneEvent, type="response.output_item.done",
+                        output_index=index, item=item)
+        yield event(ResponseCompletedEvent, type="response.completed",
+                    response=_response(response.output, "orchestrator", response.response_id))
+
+
+def run_orchestration(child_ids, ask_child, stages, summary_fn, *, emit=lambda k, d: None,
+                      budget=None, names=None, timeout=120, record=None,
+                      parent_run_id="", parallel=True, input_text="开始编排"):
+    """主 Agent 用 agent-as-tool 派发子 Agent（阶段内并行上限 3），主 Agent 汇总。"""
+    tools, _schemas = sub_agent_tools(
+        child_ids, ask_child, emit=emit, budget=budget, names=names,
+        timeout=timeout, record=record, parent_run_id=parent_run_id)
+    tool_by_child = {child_id: f"ask_sub_agent_{i}"
+                     for i, child_id in enumerate(child_ids, 1)}
+    scripted = [[(tool_by_child[child_id], prompt) for child_id, prompt in stage]
+                for stage in stages]
+    main = Agent(name="编排主 Agent",
+                 instructions="主 Agent 全程负责：派发子任务、汇总结构化结果、冲突转人工。",
+                 tools=tools, model=_ScriptedMainModel(scripted, summary_fn),
+                 model_settings=ModelSettings(parallel_tool_calls=bool(parallel)))
+    run_config = RunConfig(
+        workflow_name="LatticeOrchestration", tracing_disabled=True,
+        trace_include_sensitive_data=False,
+        tool_execution=ToolExecutionConfig(
+            max_function_tool_concurrency=3 if parallel else 1))
+
+    async def consume():
+        result = Runner.run_streamed(main, input_text, max_turns=20, run_config=run_config)
+        async for _ in result.stream_events():
+            pass
+        return result.final_output
+
+    return _run_in_new_loop(consume)
+
+
+
 def _function_tools(engine, schemas, *, root, servers, emit, approve, cancelled,
                     key, disabled_skills, skill_data, delegations, output_failures):
     tools = []
@@ -355,16 +703,42 @@ def run(engine, config: dict, messages: list[dict], *, project: str = "", tools=
                     raise ValueError("MCP 服务须有唯一的名称")
                 servers[label] = server
     schemas = engine._schemas(tools or (), servers, agents, workflows)
+    delegations = delegations or {}
+    sub_tools = []
+    if delegations.get("spawn_subagent"):
+        spawn_tool, spawn_schema, _execute = spawn_subagent_tool(
+            delegations["spawn_subagent"], emit=emit, budget=budget,
+            timeout=delegations.get("_subagent_timeout", 120),
+            record=delegations.get("_record_delegation"),
+            parent_run_id=delegations.get("_run_id", ""))
+        sub_tools.append(spawn_tool)
+        schemas["spawn_subagent"] = spawn_schema
+    if agents and delegations.get("ask_agent"):
+        # 多智能体：子 Agent 用 Agent.as_tool() 挂主 Agent（不用 handoffs），
+        # 主 Agent 全程负责汇总；子 Agent 不带 child 工具，深度一层。
+        sub_tools, sub_schemas = sub_agent_tools(
+            list(agents), delegations["ask_agent"], emit=emit, budget=budget,
+            names=delegations.get("_agent_names"),
+            timeout=delegations.get("_subagent_timeout", 120),
+            record=delegations.get("_record_delegation"),
+            parent_run_id=delegations.get("_run_id", ""))
+        schemas.pop("ask_agent", None)
+        schemas.update(sub_schemas)
     model = LatticeModel(engine, config, messages, schemas=schemas, emit=emit, cancelled=cancelled, budget=budget)
     from mcp_runtime import Pool
     pool = Pool(root, engine._environment(), emit)
-    callbacks = dict(delegations or {}, _mcp=pool.request, _budget=budget)
+    callbacks = dict(delegations, _mcp=pool.request, _budget=budget)
     sdk_tools = _function_tools(
-        engine, schemas, root=root, servers=servers, emit=emit, approve=approve,
+        engine, {k: v for k, v in schemas.items() if not k.startswith("ask_sub_agent_") and k != "spawn_subagent"},
+        root=root, servers=servers, emit=emit, approve=approve,
         cancelled=cancelled, key=model.key, disabled_skills=disabled_skills,
         skill_data=skill_data, delegations=callbacks, output_failures=model.output_failures)
-    agent = Agent(name="Lattice", instructions=None, tools=sdk_tools, model=model,
-                  model_settings=ModelSettings(parallel_tool_calls=False))
+    # 并行只限编排 Agent 的只读/子 Agent 工具；含写/终端/MCP/工作流时串行审批。
+    write_tools = {"write_file", "edit_file", "undo_file_change", "powershell",
+                   "git_status", "git_diff", "mcp_list", "mcp_call", "run_workflow"}
+    parallel = bool(delegations.get("_parallel")) and not (set(schemas) & write_tools)
+    agent = Agent(name="Lattice", instructions=None, tools=sdk_tools + sub_tools, model=model,
+                  model_settings=ModelSettings(parallel_tool_calls=parallel))
 
     def tool_error(args):
         model.output_failures[args.call_id] = True
@@ -378,7 +752,7 @@ def run(engine, config: dict, messages: list[dict], *, project: str = "", tools=
         trace_include_sensitive_data=False,
         tool_not_found_behavior="return_error_to_model", tool_error_formatter=tool_error,
         # Preserve sequential approvals even if a provider emits several calls.
-        tool_execution=ToolExecutionConfig(max_function_tool_concurrency=1),
+        tool_execution=ToolExecutionConfig(max_function_tool_concurrency=3 if parallel else 1),
     )
 
     async def consume():

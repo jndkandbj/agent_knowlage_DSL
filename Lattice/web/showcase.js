@@ -32,35 +32,27 @@ async function apiSoft(action,data={}){
  try{return {ok:true,data:await api(action,data)}}
  catch(e){return {ok:false,error:friendlyError(e,action)}}
 }
+const SC_CASE_QUESTION='华桥制造采购伺服电机10台，三家报价比价并判定是否需要审批。';
 const scTime=ms=>ms?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'—';
 const scStatusName={done:'已完成',error:'失败',cancelled:'已停止',running:'运行中',waiting_approval:'等审批'};
 
 /* ---------- 演示中心 ---------- */
 let scReplayPage=1;
 async function showShowcase(){
- page('演示中心','求职展示一站式：填充演示数据、配置模型、回放任务，再按三步走完手机远程演示。',
+ page('演示中心','采购案例演示：专用智能体协同、工作流串联，过程在任务回放里看。',
   btn('sc-refresh','RefreshCw','刷新状态','soft'),
-  `<div class="sc-steps">
-    <div class="sc-step"><b><span class="num">1</span>填充演示数据</b><p>一键生成示例知识库、工作流、对话与任务记录，打开就有内容可讲。</p></div>
-    <div class="sc-step"><b><span class="num">2</span>手机发指令</b><p>打开「远程控制」配对手机，在手机控制台发一条指令。</p><button type="button" class="btn tiny" data-sc="go-remote">${ico('Monitor',14)}去远程控制</button></div>
-    <div class="sc-step"><b><span class="num">3</span>审批并看结果</b><p>敏感操作先在手机上审批，执行完在下方任务回放里复盘全过程。</p></div>
-   </div>
-   <div class="sc-grid">
-    <article class="card sc-card"><div class="agentline"><span class="avatar">${ico('Sparkles',22)}</span>
-     <div class="grow"><h3>演示数据</h3><div class="subline">示例知识库 · 工作流 · 对话 · 任务记录</div></div></div>
-     <div class="sc-status" id="scDemoStatus">正在读取演示数据状态…</div>
-     <div class="sc-actions">
-      <button type="button" class="btn primary" data-sc="demo-seed">${ico('Play',15)}一键填充演示数据</button>
-      <button type="button" class="btn danger" data-sc="demo-reset">${ico('RotateCcw',15)}重置演示数据</button>
-     </div></article>
-    <article class="card sc-card"><div class="agentline"><span class="avatar blue">${ico('KeyRound',22)}</span>
-     <div class="grow"><h3>模型配置向导</h3><div class="subline">首次使用引导填模型与 API Key</div></div></div>
-     <div class="sc-status" id="scSetupStatus">正在检查模型配置…</div>
-     <div class="sc-actions">
-      <button type="button" class="btn primary" data-sc="setup-wizard">${ico('KeyRound',15)}打开配置向导</button>
-      <button type="button" class="btn" data-sc="go-models">${ico('Settings2',15)}去模型设置</button>
-     </div></article>
-   </div>
+  `   <article class="card sc-card">
+    <div class="agentline"><span class="avatar">${ico('Workflow',22)}</span>
+     <div class="grow"><h3>企业案例 · 华桥制造采购比价</h3><div class="subline">主编排 Agent 派发抽取/核价/复核三子 Agent（并行抽取，串行复核），命中规则先审批后存档</div></div></div>
+    <div class="sc-status" id="scCaseStatus">正在读取案例状态…</div>
+    <div class="sc-question"><span class="grow">测试问题：「${SC_CASE_QUESTION}」</span>
+     <button type="button" class="btn tiny" data-sc="case-copy-question">${ico('Copy',14)}复制问题</button></div>
+    <div class="sc-actions">
+     <button type="button" class="btn primary" data-sc="case-run">${ico('Sparkles',15)}运行示例案例</button>
+     <button type="button" class="btn primary" data-sc="case-flow-run">${ico('Workflow',15)}一键运行采购工作流</button>
+    </div>
+    <div id="scCaseResult"></div>
+   </article>
    <article class="card sc-card">
     <div class="agentline"><span class="avatar violet">${ico('History',22)}</span>
      <div class="grow"><h3>任务回放</h3><div class="subline">指令 → 工具调用 → 审批 → 结果，保留最近 3 天，过期自动清理</div></div></div>
@@ -69,52 +61,93 @@ async function showShowcase(){
    </article>`);
  main.querySelector('[data-act=sc-refresh]').onclick=()=>showShowcase();
  main.querySelectorAll('[data-sc]').forEach(b=>b.onclick=()=>scAction(b).catch(e=>toast(friendlyError(e).message)));
- await Promise.all([scLoadDemo(),scLoadSetup(),scLoadReplay(scReplayPage)]);
+ await Promise.all([scLoadCase(),scLoadReplay(scReplayPage)]);
 }
 async function scAction(b){
  const act=b.dataset.sc;
- if(act==='go-remote')return navigate('remote');
- if(act==='go-models')return navigate('models');
- if(act==='setup-wizard')return openSetupWizard(true);
- if(act==='demo-seed'){
-  b.disabled=true;
-  const r=await apiSoft('demo_seed');
-  b.disabled=false;
-  if(!r.ok)return toast(r.error.message);
-  toast(r.data.created?'演示数据已填充，去知识库和工作流看看':'演示数据已经在了，无需重复填充');
-  await refresh();await scLoadDemo();await scLoadReplay(1);return;
+ if(act==='case-copy-question'){
+  try{await navigator.clipboard.writeText(SC_CASE_QUESTION);toast('测试问题已复制')}
+  catch{
+   const ta=document.createElement('textarea');ta.value=SC_CASE_QUESTION;
+   ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);
+   ta.select();
+   const ok=document.execCommand&&document.execCommand('copy');ta.remove();
+   if(ok)toast('测试问题已复制');
+   else await dialog({title:'请选中后复制',ok:'完成',cancel:'',html:`<textarea class="input" rows="3" readonly>${esc(SC_CASE_QUESTION)}</textarea>`,setup:el=>setTimeout(()=>$('textarea',el).select(),10)});
+  }
+  return;
  }
- if(act==='demo-reset'){
-  const yes=await dialog({title:'重置演示数据',ok:'确认重置',style:'danger',width:470,
-   html:'<p>将删除一键填充生成的演示知识库、工作流、对话和任务记录，并先自动做一份快照备份。</p><p class="caption">你自己的真实数据和无标记的遗留示例不会被删除。</p>'});
-  if(!yes)return;
-  b.disabled=true;
-  const r=await apiSoft('demo_reset',{confirm:'RESET_DEMO'});
-  b.disabled=false;
-  if(!r.ok)return toast(r.error.message);
-  toast(r.data.reset?'演示数据已重置':'当前没有可重置的演示数据');
-  await refresh();await scLoadDemo();await scLoadReplay(1);
- }
+ if(act==='case-flow-run')return scFlowRun(b);
+ if(act==='case-run')return scCaseAction(act,b);
 }
-async function scLoadDemo(){
- const host=$('#scDemoStatus');if(!host)return;
- const r=await apiSoft('demo_status');
+
+async function scFlowRun(b){
+ const host=$('#scCaseResult');b.disabled=true;
+ await apiSoft('case_seed');await refresh();
+ const flow=(S.flows||[]).find(f=>f.id==='demo-procurement-flow');
+ if(!flow){b.disabled=false;return toast('采购工作流未填充')}
+ const st=await apiSoft('case_status');const mode=st.ok?st.data.default_mode:'offline';
+ const started=Date.now();const tick=()=>{host.innerHTML=`<div class="sc-status">采购工作流运行中（${mode==='model'?'真实模型':'离线确定性'}模式）：抽取→核价→复核→汇总四步，已等待 ${Math.round((Date.now()-started)/1000)} 秒…</div>`};
+ tick();const timer=setInterval(tick,1000);
+ try{
+  const value=await runJob('run_flow',{id:flow.id,script:flow.script,question:flow.question,confirmed:true},()=>{});
+  clearInterval(timer);window.scPendingRunId=value.id;
+  toast('工作流完成，打开运行详情');await navigate('flows',flow.id);
+ }catch(e){clearInterval(timer);host.innerHTML=`<div class="sc-status"><span class="warn">${esc(friendlyError(e).message)}</span></div>`}
+ b.disabled=false;
+}
+async function scLoadCase(){
+ const host=$('#scCaseStatus');if(!host)return;
+ const r=await apiSoft('case_status');
  if(!host.isConnected)return;
  if(!r.ok){host.innerHTML=`<span class="warn">${esc(r.error.message)}</span>`;return}
- const d=r.data,counts=Object.entries(d.items||{}).map(([k,v])=>`${({kb:'知识库',agent:'Agent',flow:'工作流',thread:'对话',chat_run:'对话任务',run:'工作流运行'})[k]||k} ${v.length}`).join(' · ');
- host.innerHTML=d.seeded
-  ?`<span class="tag mint">${ico('Check',13)}已填充</span> ${esc(counts)}<br><span class="hint">填充于 ${esc(scTime(d.seeded_at))}。${esc(d.note||'')}</span>${d.legacy_examples?.length?`<br><span class="hint">另有遗留示例：${esc(d.legacy_examples.join('、'))}（重置不会动它们）</span>`:''}`
-  :`<span class="tag">未填充</span> 点下方按钮一键生成演示内容，重复填充不会翻倍。${d.legacy_examples?.length?`<br><span class="hint">已有遗留示例：${esc(d.legacy_examples.join('、'))}</span>`:''}`;
+ let d=r.data;
+ if(!d.seeded){await apiSoft('case_seed');const r2=await apiSoft('case_status');if(r2.ok)d=r2.data;await refresh()}
+ host.innerHTML=(d.seeded?`<span class="tag mint">${ico('Check',13)}案例已就绪</span> ${esc(d.company)}`
+  :`<span class="tag">案例准备中</span>`)
+  +`<br><span class="hint">${d.default_mode==='model'?'已配置在线模型：点运行将真实派发子 Agent（约 1-2 分钟）。':'无在线模型：案例走离线确定性流程（明确标注，不冒充模型结果）。'}</span>`;
 }
-async function scLoadSetup(){
- const host=$('#scSetupStatus');if(!host)return;
- const r=await apiSoft('setup_status');
- if(!host.isConnected)return;
- if(!r.ok){host.innerHTML=`<span class="warn">${esc(r.error.message)}</span>`;return}
- const d=r.data;
- host.innerHTML=d.needs_setup
-  ?`<span class="tag warn">尚未配置</span> ${esc(d.reason||'还没有可用模型')}。打开向导填好即可生成回答；不填也能用内置本地摘录演示知识库问答。`
-  :`<span class="tag mint">${ico('Check',13)}已配置</span> ${esc(d.reason||'模型可用')}。${d.credential_storage==='environment_variable'?'当前为 Linux 环境变量注入密钥。':'密钥由 Windows 账户加密保存。'}`;
+function scCaseResultHtml(c){
+ const rows=(c.rows||[]).map(r=>`<tr><td>${esc(r.supplier)}</td><td>${r.unit_price??'—'}</td><td>${esc(r.spec||'缺失')}</td><td>${r.delivery_days??'—'} 天</td><td>${r.eligible?'<span class="tag mint">合格</span>':'<span class="tag warn">排除</span>'} ${esc((r.flags||[]).join('；'))}</td></tr>`).join('');
+ return `<div class="sc-detail"><h3>${esc(c.material_name||c.material_id||'采购案例')} × ${c.quantity}</h3>
+  <div class="tags"><span class="tag ${c.status==='archived'?'mint':'warn'}">${esc({archived:'已存档',waiting_approval:'待审批',rejected:'已拒绝'}[c.status]||c.status)}</span>
+  <span class="tag ${c.mode==='model'?'mint':''}">${c.mode==='model'?'真实模型模式（子 Agent 真实派发）':'离线确定性模式（无 LLM）'}</span>
+  ${c.selected_supplier?`<span class="tag mint">选中 ${esc(c.selected_supplier)} · 总额 ${c.total} 元</span>`:''}</div>
+  ${c.approval_reasons?.length?`<div class="notice" style="margin-top:10px">审批原因：${esc(c.approval_reasons.join('；'))}</div>`:''}
+  <div style="overflow-x:auto"><table class="sc-table"><thead><tr><th>供应商</th><th>单价</th><th>规格</th><th>交期</th><th>判定</th></tr></thead><tbody>${rows}</tbody></table></div>
+  ${c.status==='waiting_approval'?`<div class="sc-actions"><button type="button" class="btn primary" data-case-approve="${esc(c.id)}">批准并存档</button>
+   <button type="button" class="btn danger" data-case-reject="${esc(c.id)}">拒绝</button></div>`:''}
+  <p class="hint">子任务过程见下方任务回放（delegation 父子树）。</p></div>`;
+}
+async function scCaseAction(act,b){
+ const host=$('#scCaseResult');
+ if(act==='case-run'){
+  await apiSoft('case_seed');
+  b.disabled=true;host.innerHTML='<div class="sc-status">正在确认模型配置…</div>';
+  const [st,setup]=await Promise.all([apiSoft('case_status'),apiSoft('setup_status')]);
+  const online=setup.ok&&!setup.data.needs_setup;
+  const mode=online?'model':'offline';
+  const input=st.ok?{...st.data.sample_input}:{};
+  input.idempotency_key='showcase-'+Date.now();
+  const started=Date.now();
+  const tick=()=>{const sec=Math.round((Date.now()-started)/1000);
+   host.innerHTML=`<div class="sc-status">${mode==='model'
+    ?`真实模型运行中：主 Agent 正在派发抽取/核价/复核三个子 Agent，约需 1-2 分钟，已等待 ${sec} 秒，请勿重复点击…`
+    :`案例运行中（离线确定性模式，无 LLM 调用），已等待 ${sec} 秒…`}</div>`};
+  tick();const timer=setInterval(tick,1000);
+  const r=await apiSoft('case_run',{input,mode,confirm:mode==='model'});
+  clearInterval(timer);
+  b.disabled=false;
+  if(!r.ok){host.innerHTML=`<div class="sc-status"><span class="warn">${esc(r.error.message)}</span></div>`;return}
+  host.innerHTML=scCaseResultHtml(r.data);
+  host.querySelectorAll('[data-case-approve],[data-case-reject]').forEach(btn=>btn.onclick=async()=>{
+   const approved=btn.hasAttribute('data-case-approve');
+   const a=await apiSoft('case_approve',{case_id:btn.dataset.caseApprove||btn.dataset.caseReject,approved});
+   if(!a.ok)return toast(a.error.message);
+   host.innerHTML=scCaseResultHtml(a.data);await scLoadCase();await scLoadReplay(1);
+  });
+  await scLoadCase();await scLoadReplay(1);return;
+ }
 }
 async function scLoadReplay(pageNo){
  const host=$('#scReplayList');if(!host)return;
@@ -123,7 +156,7 @@ async function scLoadReplay(pageNo){
  if(!host.isConnected)return;
  if(!r.ok){host.innerHTML=`<div class="sc-status"><span class="warn">${esc(r.error.message)}</span></div>`;return}
  const d=r.data;
- if(!d.items?.length){host.innerHTML=empty('History','还没有任务记录','先填充演示数据，或发一条指令，任务过程会出现在这里。');return}
+ if(!d.items?.length){host.innerHTML=empty('History','还没有任务记录','先运行采购案例，或发一条指令，任务过程会出现在这里。');return}
  host.innerHTML=`<div class="sc-replay">${d.items.map(it=>`
   <button type="button" class="sc-replay-item" data-replay="${esc(it.kind)}:${esc(it.id)}">
    <span class="avatar mini ${it.kind==='run'?'blue':''}">${ico(it.kind==='run'?'Workflow':'MessagesSquare',17)}</span>
@@ -142,10 +175,12 @@ async function scLoadReplay(pageNo){
 }
 function scEventHtml(ev){
  const [kind,data]=Array.isArray(ev)?ev:[ev?.kind||ev?.type||'事件',ev?.data??ev];
- const names={tool:'工具调用',approval:'审批',delta:'模型输出',log:'日志',sources:'引用来源',step:'工作流步骤',budget:'预算',chat_run:'任务开始'};
+ const names={tool:'工具调用',approval:'审批',delta:'模型输出',log:'日志',sources:'引用来源',step:'工作流步骤',budget:'预算',chat_run:'任务开始',delegation_start:'子任务派发',delegation_end:'子任务完成',warning:'警告'};
  let body='';
  if(kind==='approval'&&data&&typeof data==='object')
   body=`${esc(data.tool||'工具操作')} · ${data.approved===true?'已批准':data.approved===false?'已拒绝':'已处理'}${data.at?' · '+esc(scTime(data.at)):''}`;
+ else if((kind==='delegation_start'||kind==='delegation_end')&&data&&typeof data==='object')
+  body=`主 Agent → ${data.temporary?'临时子智能体':''}「${esc(data.task_name||data.child_name||data.child_agent_id||'子 Agent')}」 · ${esc(data.status||'')}${data.elapsed_ms!=null?' · '+(data.elapsed_ms/1000).toFixed(1)+' 秒':''}${data.prompt?' · '+esc(String(data.prompt).slice(0,160)):''}`;
  else if(typeof data==='string')body=esc(data.slice(0,600));
  else if(data&&typeof data==='object')
   body=`<pre>${esc(JSON.stringify(data,null,2).slice(0,1200))}</pre>`;
@@ -230,7 +265,7 @@ async function openSetupWizard(force=false){
   sessionStorage.removeItem('lattice-setup-dismissed');
   await refresh();
   toast(linux?'模型已保存：请确认服务器环境变量已注入密钥，重启后生效':'模型已保存，可以开始对话了');
-  if(view==='showcase'){await scLoadSetup()}
+  if(view==='showcase'){await scLoadCase()}
   return true;
  }
  sessionStorage.setItem('lattice-setup-dismissed','1');
@@ -239,3 +274,4 @@ async function openSetupWizard(force=false){
 window.showShowcase=showShowcase;
 window.openSetupWizard=openSetupWizard;
 window.friendlyError=friendlyError;
+
