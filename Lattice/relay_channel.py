@@ -895,6 +895,21 @@ class RelayChannel:
                                 "name": name, "status": status,
                                 "summary": summary})
                 self._push_task(task)
+            elif kind in ("delegation_start", "delegation_end") and isinstance(data, dict):
+                name = str(data.get("task_name") or data.get("child_name") or "子任务")[:60]
+                temp = bool(data.get("temporary"))
+                label = f"临时子智能体「{name}」" if temp else f"子智能体「{name}」"
+                status = str(data.get("status", ""))
+                summary = "派发中…" if kind == "delegation_start" else {
+                    "done": "已完成", "error": "失败", "timeout": "超时"}.get(status, status or "已结束")
+                line = f"{label}：{summary}"
+                if not task["log"] or task["log"][-1] != line:
+                    task["log"].append(line)
+                self.broadcast({"type": "tool_event", "taskId": task["id"],
+                                "name": label, "status": status or "running",
+                                "summary": summary, "temporary": temp,
+                                "taskName": name})
+                self._push_task(task)
             elif kind == "sources" and isinstance(data, (list, tuple)):
                 titles = [self._clip(s.get("title"), 200)
                           for s in data[:10] if isinstance(s, dict)]
@@ -935,6 +950,17 @@ class RelayChannel:
             except Exception:
                 return fallback
         agents = []
+        # 系统默认智能体是虚拟记录不在 Store，快照置顶补入，手机端可见可选
+        default = safe(lambda: desk.default_agent(), None) if hasattr(desk, "default_agent") else None
+        if default:
+            agents.append({
+                "id": default["id"], "name": "智枢默认",
+                "description": "系统默认 · 可临时派子智能体",
+                "model_id": default.get("model_id"), "kb_ids": default.get("kb_ids", []),
+                "modes": default.get("modes", []), "tools": [], "color": "green",
+                "system": True, "can_spawn": bool(default.get("can_spawn")),
+                "badge": "智枢默认 · 可临时派子智能体",
+                "example_questions": default.get("example_questions", [])})
         for a in safe(lambda: db.all("agent"), []) if db else []:
             agents.append({k: a.get(k) for k in
                            ("id", "name", "description", "model_id", "kb_ids", "modes",
@@ -1082,7 +1108,7 @@ class RelayChannel:
             self._push_state()
         elif kind == "select_agent":
             agent_id = str(message.get("agentId", ""))
-            if any(a["id"] == agent_id for a in self.desk.db.all("agent")):
+            if agent_id == "system:default" or any(a["id"] == agent_id for a in self.desk.db.all("agent")):
                 self.selected_agent_id = agent_id
                 self.agent_ref = agent_id
             self._push_state(force=True)
@@ -1254,6 +1280,9 @@ class RelayChannel:
         return approved
 
     def _resolve_agent(self):
+        if self.agent_ref in ("system:default", "默认智能体", "智枢默认") \
+                and hasattr(self.desk, "default_agent"):
+            return self.desk.default_agent()
         agents = self.desk.db.all("agent")
         for agent in agents:
             if self.agent_ref in (agent["id"], agent["name"]):

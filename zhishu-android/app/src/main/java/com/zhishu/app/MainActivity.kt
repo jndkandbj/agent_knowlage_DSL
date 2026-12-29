@@ -73,6 +73,20 @@ val Red = Color(0xFFB23F30)
 fun JSONArray?.objs(): List<JSONObject> =
     if (this == null) emptyList() else List(length()) { optJSONObject(it) ?: JSONObject() }
 fun JSONObject.arr(key: String): List<JSONObject> = optJSONArray(key).objs()
+/** 默认智能体置顶，其余保持服务端顺序。 */
+fun List<JSONObject>.pinnedAgents(): List<JSONObject> =
+    sortedByDescending { it.optString("id") == "system:default" }
+fun JSONObject.isDefaultAgent(): Boolean = optString("id") == "system:default" || optBoolean("system")
+
+@Composable
+fun DefaultAgentBadge() {
+    Box(Modifier.clip(RoundedCornerShape(50)).background(Surface2)
+        .border(1.dp, Green.copy(alpha = 0.5f), RoundedCornerShape(50))
+        .padding(horizontal = 8.dp, vertical = 3.dp)) {
+        Text("智枢默认 · 可临时派子智能体", color = Color(0xFF10694F),
+            fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
 fun fmtTime(ms: Long): String =
     if (ms <= 0) "—" else SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(ms))
 
@@ -689,7 +703,7 @@ fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
 
 @Composable
 fun HomeScreen(app: AppState, goChat: () -> Unit, goTab: (Tab) -> Unit, open: (Page) -> Unit) {
-    val agents = app.state.arr("agents")
+    val agents = app.state.arr("agents").pinnedAgents()
     val selectedId = app.state.optString("selectedAgentId")
     val threads = app.state.arr("threads")
     Box(Modifier.fillMaxSize()) {
@@ -754,10 +768,14 @@ fun HomeScreen(app: AppState, goChat: () -> Unit, goTab: (Tab) -> Unit, open: (P
                     verticalAlignment = Alignment.CenterVertically) {
                     AgentAvatar(a.optString("name"), 44)
                     Spacer(Modifier.width(16.dp))
-                    Text(a.optString("name"), fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                    Column(Modifier.weight(1f)) {
+                        Text(a.optString("name"), fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                        if (a.isDefaultAgent()) {
+                            Spacer(Modifier.height(4.dp)); DefaultAgentBadge()
+                        }
+                    }
                     if (a.optString("id") == selectedId) {
-                        Spacer(Modifier.width(10.dp))
-                        Text("默认", color = Muted, fontSize = 14.sp)
+                        Text("当前", color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -815,7 +833,7 @@ fun ChatScreen(app: AppState, openList: () -> Unit, openTasks: () -> Unit, openM
     var input by remember { mutableStateOf("") }
     var seg by remember { mutableStateOf(0) }
     var taskFilter by remember { mutableStateOf(0) }
-    val agents = app.state.arr("agents")
+    val agents = app.state.arr("agents").pinnedAgents()
     val selectedId = app.state.optString("selectedAgentId")
     val selected = agents.firstOrNull { it.optString("id") == selectedId }
     val listState = rememberLazyListState()
@@ -830,6 +848,9 @@ fun ChatScreen(app: AppState, openList: () -> Unit, openTasks: () -> Unit, openM
                 MainAvatar(68, online = app.connected)
                 Text(selected?.optString("name") ?: "智枢", fontWeight = FontWeight.Bold,
                     fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+                if (selected?.isDefaultAgent() == true) {
+                    Spacer(Modifier.height(3.dp)); DefaultAgentBadge()
+                }
                 Text(if (app.connected) "在线" else app.status,
                     color = if (app.connected) Green else Muted, fontSize = 11.sp, maxLines = 1)
             }
@@ -1003,8 +1024,9 @@ fun ChatScreen(app: AppState, openList: () -> Unit, openTasks: () -> Unit, openM
                     verticalAlignment = Alignment.CenterVertically) {
                     AgentAvatar(a.optString("name"), 20)
                     Spacer(Modifier.width(6.dp))
-                    Text(a.optString("name"), fontSize = 13.sp,
-                        color = if (sel) TextMain else Muted)
+                    Text(a.optString("name") + if (a.isDefaultAgent()) " · 临时派活" else "",
+                        fontSize = 13.sp, color = if (sel) TextMain else Muted,
+                        fontWeight = if (a.isDefaultAgent()) FontWeight.Bold else FontWeight.Normal)
                 }
             }
         }
@@ -1224,7 +1246,7 @@ fun ThreadDetailScreen(app: AppState) {
 
 @Composable
 fun AgentsScreen(app: AppState) {
-    val agents = app.state.arr("agents")
+    val agents = app.state.arr("agents").pinnedAgents()
     val selectedId = app.state.optString("selectedAgentId")
     LazyColumn(Modifier.fillMaxSize()) {
         item { SectionTitle("Agent 管理（${agents.size}）") }
@@ -1234,6 +1256,12 @@ fun AgentsScreen(app: AppState) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(a.optString("name"), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        if (a.isDefaultAgent()) {
+                            Spacer(Modifier.height(4.dp)); DefaultAgentBadge()
+                            Text("像 Codex 一样按任务现派临时子智能体，干完回收",
+                                color = Muted, fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 4.dp))
+                        }
                         if (a.optString("description").isNotEmpty())
                             Text(a.optString("description"), color = Muted, fontSize = 13.sp)
                         Text("模型 ${a.optString("model_id")} · 知识库 ${
